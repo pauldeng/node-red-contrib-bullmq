@@ -112,6 +112,12 @@ npm run test:playwright
 
 Cover deployment field visibility, credential persistence, TLS fields, and edit dialogs for all node types.
 
+`test/playwright/start-node-red.js` (the `webServer`) starts a real Redis and a real PostgreSQL container, then Node-RED, and removes them in reverse order on SIGTERM. `playwright.config.js` hands the run directory and the port file to the workers through the environment. The per-run PostgreSQL password is never in an environment or argument: the supervisor writes it to `postgres.env` (mode 0600, created with `wx`) inside the run directory it created, Docker reads it with `--env-file`, the workers read the same file, and it is removed with the directory. A container that cannot be removed is reported by name, fails the run and keeps the directory; Playwright discards the supervisor's exit code, so only `npm run test:ci`, `test:full` and `ui-inspect --run` check for that leftover directory (`npm run test:playwright` does not). Trace, video and screenshot stay `off`, because the password is typed into the config dialog.
+
+Visual inspection is a local step, never run in CI. With `UI_SCREENSHOT_DIR` set, `ui.spec.js` writes a masked screenshot at each key step and `ui-shots.spec.js` captures every node dialog and help at three window sizes. `node scripts/ui-inspect.js` lists the UIs whose hash (the node's template, script and help plus `ui-shots.spec.js`, or the test source) differs from `.ui-inspected.json` (git-ignored); `--run` takes the screenshots for those only, into a new `shots-*` directory under `UI_SCREENSHOT_DIR` (it deletes nothing), `--record <reviewer>` records them as inspected. `test:full` runs the list mode and never fails on it. The browser suite is supported on Linux and macOS only: on Windows, Playwright force-kills its web server, so the containers are not removed.
+
+`test/playwright/ui.spec.js` drives the editor on both backends (palette drag and mouse wiring, the Import dialog, the config node dialog, Deploy, the Inject button, the debug sidebar, node status) and confirms each result in the store. Every test resets the deployed flows first, uses its own queue name, and waits only on locators and `expect`. `scripts/run-tier.js` reads the Playwright JSON report and requires every browser case named in `test/required-cases.json` (`@smoke` cases in `test:ci`, all in `test:full`): a missing or skipped case fails the tier.
+
 ## Docker Matrix
 
 Use Docker for the topology matrix:

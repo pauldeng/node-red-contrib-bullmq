@@ -4,14 +4,16 @@
 // Test tier runner: `node scripts/run-tier.js ci|full`. See docs/TESTING.md.
 // Runs every stage with one fresh NODE_V8_COVERAGE directory, then checks that each stage
 // contributed runtime coverage, that every case in test/required-cases.json passed (a skip is
-// a failure), reports coverage with c8 (no threshold), and checks editor coverage.
+// a failure; browser cases come from the Playwright JSON report), reports coverage with c8 (no threshold), and checks editor coverage.
 // Testing hook: TIER_NO_COVERAGE=<stage,...> runs those stages without coverage, to prove the
 // contributor check fails.
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
+const { existsSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { childEnv } = require("../test/helpers/node-red");
 
 const ROOT = path.resolve(__dirname, "..");
 const BIN = path.join(ROOT, "node_modules", ".bin");
@@ -29,10 +31,12 @@ const OPT_IN_OFF = {
   BULLMQ_EXTERNAL_BACKEND: "",
 };
 
-async function run(command, args, env = {}) {
+// `filtered`: the environment of a Node-RED child (no deployment credential, no debug variable),
+// for a stage that never needs them and whose spawn a NODE_DEBUG log would print.
+async function run(command, args, env = {}, filtered = false) {
   const child = spawn(command, args, {
     cwd: ROOT,
-    env: { ...process.env, ...env },
+    env: { ...(filtered ? childEnv() : process.env), ...env },
     stdio: "inherit",
   });
   try {
@@ -73,6 +77,8 @@ async function runTier(work) {
   await fs.mkdir(covDir);
   const tapFiles = [];
   const deploymentResults = path.join(work, "deployments.json");
+  const playwrightResults = path.join(work, "playwright.json");
+  const browserRunDir = path.join(work, "browser-run");
   const editorRaw = path.join(ROOT, "coverage", "editor-raw");
   const noCoverage = (process.env.TIER_NO_COVERAGE || "").split(",");
 
@@ -135,9 +141,25 @@ async function runTier(work) {
     {
       name: "playwright",
       before: () => fs.rm(editorRaw, { recursive: true, force: true }),
+      filtered: true,
+      env: {
+        PLAYWRIGHT_JSON_OUTPUT_NAME: playwrightResults,
+        PLAYWRIGHT_RUN_DIR: browserRunDir,
+      },
+      // Playwright discards the webServer's exit code. The supervisor removes this directory
+      // only after both containers are gone, so a directory left behind fails the tier.
+      after: async () => {
+        if (existsSync(browserRunDir)) {
+          problems.push(
+            "the browser run left its directory behind: a container was not removed (see its name above)",
+          );
+          await fs.rm(browserRunDir, { recursive: true, force: true });
+        }
+      },
       args: [
         path.join(BIN, "playwright"),
         "test",
+        "--reporter=list,json",
         ...(full ? [] : ["--grep", "@smoke"]),
       ],
     },
@@ -147,6 +169,17 @@ async function runTier(work) {
       args: [NODE, "scripts/check-editor-coverage.js"],
       noRuntimeCoverage: true,
     },
+    // Local tier only: lists the UIs that still need a visual inspection. Never fails.
+    ...(full
+      ? [
+          {
+            name: "ui-inspect",
+            args: [NODE, "scripts/ui-inspect.js"],
+            noRuntimeCoverage: true,
+            filtered: true,
+          },
+        ]
+      : []),
   ];
 
   const summary = [];
@@ -158,10 +191,16 @@ async function runTier(work) {
     const covered =
       !stage.noRuntimeCoverage && !noCoverage.includes(stage.name);
     const started = Date.now();
-    const code = await run(stage.args[0], stage.args.slice(1), {
-      ...stage.env,
-      NODE_V8_COVERAGE: covered ? covDir : "",
-    });
+    const code = await run(
+      stage.args[0],
+      stage.args.slice(1),
+      {
+        ...stage.env,
+        NODE_V8_COVERAGE: covered ? covDir : "",
+      },
+      stage.filtered,
+    );
+    await stage.after?.();
     const seconds = (Date.now() - started) / 1000;
     let note = code === 0 ? "pass" : `FAIL (${code})`;
     if (code !== 0) {
@@ -196,7 +235,9 @@ async function runTier(work) {
     path.join(ROOT, "test", "required-cases.json"),
     problems,
   );
-  const status = new Map();
+  // Two sources, never mixed: a harness test must not stand in for a required browser case.
+  const status = new Map(); // node:test (TAP)
+  const browserStatus = new Map(); // Playwright
   for (const tap of tapFiles) {
     let text = "";
     try {
@@ -211,17 +252,48 @@ async function runTier(work) {
       status.set(tapName(m[2]), m[1] ? "fail" : m[3] ? "skipped" : "pass");
     }
   }
+  // Browser cases: the JSON reporter's title of each spec (tags are not part of it).
+  const browser = await readJson(playwrightResults, problems);
+  // A pass needs every run "expected" AND expected to pass: test.fail() (annotation, or an
+  // expectedStatus of "failed") turns a failing test into an "expected" one. A title that
+  // appears twice is ambiguous and never passes.
+  const walk = (suite) => {
+    for (const spec of suite.specs ?? []) {
+      const passed = spec.tests.every(
+        (t) =>
+          t.status === "expected" &&
+          t.expectedStatus === "passed" &&
+          !(t.annotations ?? []).some((a) => a.type === "fail"),
+      );
+      const skipped = spec.tests.some((t) => t.status === "skipped");
+      browserStatus.set(
+        spec.title,
+        browserStatus.has(spec.title)
+          ? "ambiguous"
+          : passed
+            ? "pass"
+            : skipped
+              ? "skipped"
+              : "fail",
+      );
+    }
+    (suite.suites ?? []).forEach(walk);
+  };
+  walk(browser);
   const required = [
     ...(manifest.ci ?? []),
     ...(full ? (manifest.full ?? []) : []),
   ];
-  const missing = required.filter((name) => status.get(name) !== "pass");
+  // Browser cases are the "<backend> UI: ..." names; they come from Playwright only.
+  const resultOf = (name) =>
+    (/^(redis|postgres) UI: /.test(name) ? browserStatus : status).get(name);
+  const missing = required.filter((name) => resultOf(name) !== "pass");
   const deployed = full ? await readJson(deploymentResults, problems) : {};
   const missingDeployments = full
     ? (manifest.deployments ?? []).filter((name) => deployed[name] !== "pass")
     : [];
   for (const name of missing) {
-    problems.push(`required case ${status.get(name) ?? "missing"}: ${name}`);
+    problems.push(`required case ${resultOf(name) ?? "missing"}: ${name}`);
   }
   for (const name of missingDeployments) {
     problems.push(`required deployment did not pass: ${name}`);

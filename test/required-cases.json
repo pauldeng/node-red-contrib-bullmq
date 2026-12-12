@@ -1,5 +1,5 @@
 {
-  "_comment": "Live test names that must pass, per tier. A skip or a missing case fails the tier. full = ci + full. deployments are the Docker matrix, full only.",
+  "_comment": "Live test names (node:test names, and Playwright spec titles without tags) that must pass, per tier. A skip or a missing case fails the tier. full = ci + full. deployments are the Docker matrix, full only.",
   "ci": [
     "redis: manual acknowledgement completes a BullMQ job through bullmq job",
     "postgres: manual acknowledgement completes a BullMQ job through bullmq job",
@@ -52,7 +52,9 @@
     "redis: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
     "postgres: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
     "redis: queue, worker, events and flow owners each hold their own connections until the flow is removed",
-    "postgres: queue, worker, events and flow owners each hold their own connections until the flow is removed"
+    "postgres: queue, worker, events and flow owners each hold their own connections until the flow is removed",
+    "redis UI: run in manual mode completes a job through bullmq job",
+    "postgres UI: run in manual mode completes a job through bullmq job"
   ],
   "full": [
     "redis: scheduler endDate stops the series",
@@ -94,7 +96,20 @@
     "PostgreSQL backend over TLS: a missing CA with tlsRejectUnauthorized on fails with a clear certificate error, not a silent plaintext downgrade",
     "redis only: flow, run and events report a lost store on their own node, and the config node reports none",
     "PostgreSQL backend: a bullmq flow deployed alone against an unmigrated schema reports through the config node, once, and not on itself",
-    "PostgreSQL backend: terminated sessions are reported once on each runtime node and never on the config node"
+    "PostgreSQL backend: terminated sessions are reported once on each runtime node and never on the config node",
+    "redis UI: cmd adds a job and getJob reads it, built with palette drag and mouse wiring",
+    "postgres UI: cmd adds a job and getJob reads it, built with palette drag and mouse wiring",
+    "redis UI: run in immediate mode completes a job",
+    "postgres UI: run in immediate mode completes a job",
+    "redis UI: events node outputs an added job once its subscription is live",
+    "postgres UI: events node outputs an added job once its subscription is live",
+    "redis UI: flow adds a parent and a child job",
+    "postgres UI: flow adds a parent and a child job",
+    "redis UI: redeploy keeps the queue working",
+    "postgres UI: redeploy keeps the queue working",
+    "redis UI: Export of the deployed flow contains the config node and omits the password",
+    "postgres UI: Export of the deployed flow contains the config node and omits the password",
+    "postgres UI: migrations off on a fresh custom schema shows the failure status"
   ],
   "deployments": [
     "single-noauth",

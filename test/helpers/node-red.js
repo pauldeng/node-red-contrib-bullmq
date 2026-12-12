@@ -399,20 +399,15 @@ async function startNodeRed({
   }
 }
 
-// The child's environment: ours, minus anything that could carry a secret or configure a
-// connection. libpq's PG* variables are read by the `pg` driver (an exported PGSSLMODE turns on
-// TLS); BULLMQ_* and MEMORYDB_* hold the deployment tests' settings and passwords; and any name
-// mentioning PASSWORD, SECRET or TOKEN is dropped on principle. A flow gets only its deployed
-// settings, and a child process listing (NODE_DEBUG=child_process) shows none of them.
+// The child's environment: only the names a Node-RED, Docker or Playwright child needs. An
+// allowlist, because a secret can hide under any name (DATABASE_URL, OPENAI_API_KEY, ...): no
+// connection setting, credential or debug switch (ioredis writes AUTH arguments under DEBUG)
+// reaches a child, and a child process listing (NODE_DEBUG=child_process) shows none of them.
+const CHILD_ENV =
+  /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_\w+|TZ|TMPDIR|TEMP|TMP|CI|FORCE_COLOR|NO_COLOR|XDG_RUNTIME_DIR|XDG_CACHE_HOME|SystemRoot|NODE_V8_COVERAGE|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|PLAYWRIGHT_BROWSERS_PATH|DOCKER_(HOST|CONFIG|CONTEXT|CERT_PATH|TLS_VERIFY))$/;
 function childEnv(env = process.env) {
   return Object.fromEntries(
-    Object.entries(env).filter(
-      ([name]) =>
-        !/^(PG|BULLMQ_|MEMORYDB_)/.test(name) &&
-        // Debug output (ioredis writes AUTH arguments under DEBUG) is captured in log lines.
-        !["DEBUG", "NODE_DEBUG"].includes(name) &&
-        !/PASSWORD|SECRET|TOKEN/i.test(name),
-    ),
+    Object.entries(env).filter(([name]) => CHILD_ENV.test(name)),
   );
 }
 

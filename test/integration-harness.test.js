@@ -90,10 +90,11 @@ for (const adapter of ADAPTERS) {
   );
 }
 
-test("childEnv drops connection settings and anything that can carry a secret", () => {
+test("childEnv keeps only the allowlisted names, so no connection setting or secret reaches a child", () => {
   const env = childEnv({
     PATH: "/bin",
     NODE_V8_COVERAGE: "/tmp/coverage",
+    XDG_CACHE_HOME: "/tmp/cache",
     PGSSLMODE: "require",
     BULLMQ_PASSWORD: "a",
     BULLMQ_HOST: "h",
@@ -101,10 +102,18 @@ test("childEnv drops connection settings and anything that can carry a secret", 
     DB_PASSWORD: "b",
     api_token: "c",
     MY_SECRET_KEY: "d",
+    OPENAI_API_KEY: "e",
+    AWS_CREDENTIALS_FILE: "f",
+    DATABASE_URL: "postgres://u:p@h/db",
+    REDIS_URL: "redis://:p@h",
     DEBUG: "ioredis:*",
     NODE_DEBUG: "child_process",
   });
-  assert.deepEqual(env, { PATH: "/bin", NODE_V8_COVERAGE: "/tmp/coverage" });
+  assert.deepEqual(env, {
+    PATH: "/bin",
+    NODE_V8_COVERAGE: "/tmp/coverage",
+    XDG_CACHE_HOME: "/tmp/cache",
+  });
 });
 
 test(

@@ -13,6 +13,8 @@ const { promisify } = require("node:util");
 const { Queue, createPostgresBackend } = require("bullmq");
 const Redis = require("ioredis");
 
+const { childEnv } = require("./node-red");
+
 const execFileAsync = promisify(execFile);
 
 // The `pg` driver reads libpq's PG* variables (PGSSLMODE, PGOPTIONS, PGSSLNEGOTIATION, ...) for
@@ -25,6 +27,10 @@ for (const name of Object.keys(process.env)) {
 
 // Every PostgreSQL fixture docker call is bounded, so a hung daemon fails the test.
 const DOCKER_TIMEOUT_MS = 30000;
+const REMOVE_TIMEOUT_MS = 10000; // docker rm -f: two tries stay far inside a supervisor shutdown
+// NODE_DEBUG=child_process prints a spawn's environment: a docker call gets the same filtered
+// environment as a Node-RED child (no deployment credential, PG*, DEBUG), PATH and DOCKER_* kept.
+const DOCKER_ENV = childEnv();
 const DOCKER_PULL_TIMEOUT_MS = 120000; // docker build / pull
 
 // Both images are pinned to an exact release on purpose: a newer patch is a
@@ -33,9 +39,37 @@ const DOCKER_PULL_TIMEOUT_MS = 120000; // docker build / pull
 const REDIS_IMAGE = "redis:8.12.2-alpine";
 const POSTGRES_IMAGE = "postgres:19.0-alpine";
 
+// Removes a container and its anonymous volume (-v: the images declare VOLUME, so without it every
+// run leaks one). A failed removal is retried once and then reported on stderr by name only, so a
+// leaked container is visible. Resolves to false when it is still there (a container that does
+// not exist counts as removed).
+async function removeContainer(name) {
+  for (const attempt of [1, 2]) {
+    try {
+      await execFileAsync("docker", ["rm", "-f", "-v", name], {
+        timeout: REMOVE_TIMEOUT_MS,
+        env: DOCKER_ENV,
+      });
+      return true;
+    } catch (err) {
+      if (/No such container/i.test(err.stderr ?? "")) {
+        return true;
+      }
+      console.error(
+        `container ${name} was not removed${attempt === 1 ? ", retrying" : ""}`,
+      );
+    }
+  }
+  return false;
+}
+
 function commandAvailable(command, args) {
   try {
-    execFileSync(command, args, { stdio: "ignore", timeout: 10000 });
+    execFileSync(command, args, {
+      stdio: "ignore",
+      timeout: 10000,
+      env: DOCKER_ENV,
+    });
     return true;
   } catch {
     return false;
@@ -57,6 +91,7 @@ async function waitForLog(name, isReady, what, timeoutMs = 30000) {
     ["-c", 'exec docker logs --follow "$1" 2>&1', "sh", name],
     {
       stdio: ["ignore", "pipe", "ignore"],
+      env: DOCKER_ENV,
       signal: AbortSignal.timeout(timeoutMs),
     },
   );
@@ -86,23 +121,19 @@ function waitForRedis(name) {
   );
 }
 
-async function startRedisContainer(requestedPort) {
+// `lifecycle.before(name)` runs synchronously before `docker run` (it may throw, to refuse the
+// start): a supervisor records the name there, so it can remove the container however the start
+// ends.
+async function startRedisContainer(requestedPort, lifecycle) {
   const name = `bullmq-redis-test-${process.pid}-${Date.now()}`;
+  lifecycle?.before(name);
   const publishedPort = requestedPort
     ? `127.0.0.1:${requestedPort}:6379`
     : "127.0.0.1::6379";
 
-  // Declared first (hoisted) so a failed run can clean up what it may have created.
-  async function stop() {
-    try {
-      // -v: the image declares VOLUME /data, so without it every run leaks a volume.
-      await execFileAsync("docker", ["rm", "-f", "-v", name], {
-        timeout: DOCKER_TIMEOUT_MS,
-      });
-    } catch {
-      // best effort after a failed test
-    }
-  }
+  // With a lifecycle the supervisor removes every recorded name once, in parallel: a start that
+  // fails or is interrupted must not retry the removal itself.
+  const stop = () => (lifecycle ? undefined : removeContainer(name));
 
   try {
     await execFileAsync(
@@ -123,7 +154,7 @@ async function startRedisContainer(requestedPort) {
         "--maxmemory-policy",
         "noeviction",
       ],
-      { timeout: DOCKER_PULL_TIMEOUT_MS }, // may pull the image
+      { env: DOCKER_ENV, timeout: DOCKER_PULL_TIMEOUT_MS }, // may pull the image
     );
   } catch (err) {
     await stop(); // the run may still have created the container
@@ -134,6 +165,7 @@ async function startRedisContainer(requestedPort) {
     let port = requestedPort;
     if (!port) {
       const { stdout } = await execFileAsync("docker", ["port", name, "6379"], {
+        env: DOCKER_ENV,
         timeout: DOCKER_TIMEOUT_MS,
       });
       const match = stdout.match(/:(\d+)\s*$/m);
@@ -188,11 +220,17 @@ function waitForPostgresReady(name, timeoutMs = 30000) {
   );
 }
 
-async function startPostgres() {
+// `passwordFile` (a mode 0600 file holding the line POSTGRES_PASSWORD=<value>) gives the container
+// its credential through `docker run --env-file`, so the value is in no argument, no environment
+// and no spawn diagnostic. Without it the fixed test password goes through the environment.
+async function startPostgres(passwordFile, lifecycle) {
   const name = `bullmq-pg-test-${process.pid}-${Date.now()}`;
+  lifecycle?.before(name);
   const user = "bullmq";
-  const password = "bullmqpw";
   const database = "bullmq";
+  // With a lifecycle the supervisor removes every recorded name once, in parallel: a start that
+  // fails or is interrupted must not retry the removal itself.
+  const stop = () => (lifecycle ? undefined : removeContainer(name));
 
   try {
     await execFileAsync(
@@ -204,10 +242,11 @@ async function startPostgres() {
         name,
         "--shm-size",
         "128mb",
-        // Name only: the value travels in the child's environment, so an execFile error message
-        // (which prints the arguments) cannot contain it.
-        "-e",
-        "POSTGRES_PASSWORD",
+        // Name only (or a file): an execFile error message prints the arguments, so it can
+        // never contain the value.
+        ...(passwordFile
+          ? ["--env-file", passwordFile]
+          : ["-e", "POSTGRES_PASSWORD"]),
         "-e",
         `POSTGRES_USER=${user}`,
         "-e",
@@ -222,7 +261,9 @@ async function startPostgres() {
         POSTGRES_IMAGE,
       ],
       {
-        env: { ...process.env, POSTGRES_PASSWORD: password },
+        env: passwordFile
+          ? DOCKER_ENV
+          : { ...DOCKER_ENV, POSTGRES_PASSWORD: "bullmqpw" },
         timeout: DOCKER_PULL_TIMEOUT_MS, // may pull the image
       },
     );
@@ -232,23 +273,10 @@ async function startPostgres() {
     throw err; // the original startup error
   }
 
-  // -v removes the anonymous volume the postgres image declares for its
-  // data directory. Without it every run leaks one, and enough runs fill
-  // the host disk -- which surfaces as initdb failing with "No space left
-  // on device", not as anything resembling a test problem.
-  async function stop() {
-    try {
-      await execFileAsync("docker", ["rm", "-f", "-v", name], {
-        timeout: DOCKER_TIMEOUT_MS,
-      });
-    } catch {
-      // best effort after a failed test
-    }
-  }
-
   let port;
   try {
     const { stdout } = await execFileAsync("docker", ["port", name, "5432"], {
+      env: DOCKER_ENV,
       timeout: DOCKER_TIMEOUT_MS,
     });
     // e.g. "127.0.0.1:49154" (possibly several lines, one per family)
@@ -269,7 +297,13 @@ async function startPostgres() {
     throw err;
   }
 
-  return { port, user, password, database, stop };
+  return {
+    port,
+    user,
+    password: passwordFile ? undefined : "bullmqpw",
+    database,
+    stop,
+  };
 }
 
 // --- Events subscription observers --------------------------------------------
@@ -556,6 +590,7 @@ module.exports = {
   REDIS_ADAPTER,
   dockerAvailable,
   postgresClient,
+  removeContainer,
   BOUNDED_RETRY,
   connectedPostgresObserver,
   readyRedisObserver,
