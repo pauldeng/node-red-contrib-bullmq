@@ -14,6 +14,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const { serializeJob } = require("../lib/serialization");
+const { serializeScheduler } = require("../lib/scheduler");
 const { debug, flow } = require("./helpers/flows");
 const {
   collect,
@@ -27,6 +29,92 @@ const { startNodeRed } = require("./helpers/node-red");
 const { ADAPTERS, REDIS_ADAPTER } = require("./helpers/stores");
 
 const enabled = process.env.BULLMQ_INTEGRATION === "1";
+
+// What the Debug node reports for an undefined msg.payload (a command that returns nothing).
+const UNDEFINED = { __enc__: true, type: "undefined" };
+
+// A reply as plain JSON: the Debug node reports a property that is undefined (BullMQ leaves
+// some in opts) as the UNDEFINED marker, which JSON would simply drop.
+function asJson(value) {
+  if (Array.isArray(value)) {
+    return value.map(asJson);
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(
+          ([, item]) => !(item && item.__enc__ && item.type === "undefined"),
+        )
+        .map(([key, item]) => [key, asJson(item)]),
+    );
+  }
+  return value;
+}
+
+// The public reply shapes (lib/serialization.js, lib/scheduler.js) as both live backends fill
+// them for a delayed job and a cron scheduler. Any other key would be a leaked internal.
+const JOB_KEYS = [
+  "attemptsMade",
+  "attemptsStarted",
+  "data",
+  "delay",
+  "id",
+  "name",
+  "opts",
+  "priority",
+  "progress",
+  "queueName",
+  "returnvalue",
+  "stacktrace",
+  "timestamp",
+];
+// "delay" is present only on a job that has one.
+function assertJobShape(reply, extra = []) {
+  assert.deepEqual(
+    Object.keys(reply)
+      .filter((key) => key !== "delay")
+      .sort(),
+    [...JOB_KEYS.filter((key) => key !== "delay"), ...extra].sort(),
+  );
+}
+// A job reply that may carry the record of an earlier run: every key is public, and the core
+// fields are all there.
+const JOB_RUN_KEYS = [
+  "failedReason",
+  "finishedOn",
+  "processedOn",
+  "parentKey",
+  "deduplicationId",
+];
+function assertPublicJob(reply) {
+  const keys = Object.keys(reply);
+  assert.deepEqual(
+    keys.filter((key) => ![...JOB_KEYS, ...JOB_RUN_KEYS].includes(key)),
+    [],
+  );
+  assert.deepEqual(
+    JOB_KEYS.filter((key) => key !== "delay" && !keys.includes(key)),
+    [],
+  );
+}
+const SCHEDULER_KEYS = [
+  "iterationCount",
+  "key",
+  "name",
+  "next",
+  "offset",
+  "pattern",
+  "startDate",
+  "tz",
+];
+
+// Asserts that a job no longer exists. A failing assert.equal on a live BullMQ Job makes
+// node:assert inspect the Job (with its Queue and Redis client) and diff that text; on a
+// long-lived queue the diff takes gigabytes of memory. So only the identity is compared.
+async function assertJobGone(queue, jobId) {
+  const job = await queue.getJob(jobId);
+  assert.ok(job === undefined, `job ${jobId} still exists (${job?.id})`);
+}
 
 // One store and one Node-RED child per backend (test/helpers/live.js), started by the first
 // test that needs them and stopped once by the file-level hook it registers.
@@ -703,17 +791,24 @@ for (const adapter of ADAPTERS) {
   // than a hand-kept list. BullMQ documents API parity between its backends,
   // but that claim covers the library, not this package's forty-odd msg.cmd
   // values -- and the PostgreSQL adapter genuinely does not implement
-  // everything. Adding a command therefore fails this test until it is either
-  // exercised here or excused with a reason, so a gap is visible rather than
-  // discovered by a user.
+  // everything. Adding a command therefore fails this test until it is
+  // exercised here, so a gap is visible rather than discovered by a user.
   //
-  // Every probe declares the SAME expectation for both backends. A command
-  // that works on Redis and fails on PostgreSQL breaks the postgres run,
-  // which is the divergence worth catching.
+  // Every command is checked against the SAME expectation on both backends, and
+  // each assertion is on the returned value AND on the store (an inspector Queue
+  // reads what the command did). Inputs are non-default and distinguishable
+  // (different names, ids, delays, priorities), so a dropped, swapped, or
+  // defaulted field changes the outcome. These replace the fake-Queue mapping
+  // tests that test/commands.test.js used to hold.
+  //
+  // Two queues: PRODUCER has no worker, so its jobs stay where the commands put
+  // them; WORKER has a manual-mode worker with concurrency 1 that this test
+  // drives, which is the only way to get completed and failed jobs (retryJob,
+  // retryJobs, clean, stopAndRemoveAllJobs) and an active job (isMaxed).
   liveTest(
     adapter,
     "every msg.cmd in the dispatch switch behaves the same",
-    { timeout: 60000 },
+    { timeout: 120000 },
     async ({ store, nr }) => {
       const source = fs.readFileSync(
         path.join(__dirname, "..", "lib", "commands.js"),
@@ -724,110 +819,1358 @@ for (const adapter of ADAPTERS) {
       );
 
       const $ = scope("parity");
-      await nr.deploy(
-        flow(
-          queueNode(adapter, store, $("queue"), "paritycasts"),
-          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
-        ),
-      );
+      const producer = adapter.inspectorQueue("paritycasts", store);
+      const worker = adapter.inspectorQueue("parityworkcasts", store);
+      producer.on("error", () => {});
+      worker.on("error", () => {});
+      try {
+        await nr.deploy(
+          flow(
+            queueNode(adapter, store, $("queue"), "paritycasts"),
+            queueNode(adapter, store, $("wqueue"), "parityworkcasts"),
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+            through($, "wcmd", { type: "bullmq cmd", queue: $("wqueue") }),
+            through($, "flow", { type: "bullmq flow", queue: $("queue") }),
+            // A Function node leaves msg.jobid as an own property whose value is
+            // undefined, the way an upstream flow can, before the command node.
+            through($, "legacy", { type: "bullmq cmd", queue: $("queue") }).map(
+              (node) =>
+                node.id === $("legacy-in-msg")
+                  ? { ...node, wires: [[$("legacy-undef")]] }
+                  : node,
+            ),
+            {
+              id: $("legacy-undef"),
+              type: "function",
+              outputs: 1,
+              func: "msg.jobid = undefined;\nreturn msg;",
+              wires: [[$("legacy")]],
+            },
+            {
+              id: $("run"),
+              type: "bullmq run",
+              queue: $("wqueue"),
+              completionMode: "manual",
+              ackTimeout: 300000,
+              concurrency: 1,
+              wires: [[$("active")]],
+            },
+            debug($("active")),
+            through($, "job", { type: "bullmq job", action: "complete" }),
+          ),
+        );
 
-      // Seeded first so the job-scoped commands have something real to act
-      // on, and read back so the probes use the id BullMQ actually assigned.
-      const seeded = await request(nr, $, "cmd", {
-        cmd: "add",
-        payload: "parity seed",
-        jobopts: { delay: 60000 },
-      });
-      const jobId = seeded.payload.id;
+        // Every command sent is recorded, and the set is compared with the dispatch
+        // switch at the end. A command that is declared but never run fails the test.
+        const exercised = new Set();
+        const on =
+          (name) =>
+          async (cmd, fields = {}) => {
+            exercised.add(cmd);
+            return (await request(nr, $, name, { cmd, ...fields }, 5000))
+              .payload;
+          };
+        const p = on("cmd");
+        const w = on("wcmd");
+        const ids = (jobs) => jobs.map((job) => job.id);
+        // A job reply is exactly what the package's own serializeJob makes of the
+        // inspector's read of the same job (no field in it is time-dependent once the
+        // job has been created or has finished).
+        // mode "created" is for the reply of a command that creates the job (add, addBulk,
+        // upsertJobScheduler), mode "retried" for a retried job: BullMQ hands back the Job
+        // object it holds in memory, which keeps null where the store omits the key
+        // (opts.repeat.offset, a retried job's failedReason). Null-valued keys are dropped on
+        // both sides. A created Job also has a stacktrace of null where the store reads back
+        // [], and omits a delay of 0 that the store reads back; those are tolerated. Its
+        // timestamp must lie in the window the request ran in.
+        // Everything else must match.
+        const dropNulls = (value) =>
+          value && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(
+                Object.entries(value)
+                  .filter(([, item]) => item !== null)
+                  .map(([key, item]) => [key, dropNulls(item)]),
+              )
+            : value;
+        const sameAsStore = async (queue, reply, mode, window) => {
+          let expected = JSON.parse(
+            JSON.stringify(serializeJob(await queue.getJob(reply.id))),
+          );
+          let actual = asJson(reply);
+          if (mode) {
+            actual = dropNulls(actual);
+            expected = dropNulls(expected);
+          }
+          if (mode === "retried") {
+            // PostgreSQL clears a retried job's stored stacktrace; the Job object that
+            // retry() returns keeps the old one. Redis keeps both. Not compared.
+            assert.ok(Array.isArray(expected.stacktrace));
+            delete actual.stacktrace;
+            delete expected.stacktrace;
+          }
+          if (mode === "created") {
+            assert.deepEqual(expected.stacktrace, []);
+            assert.equal(actual.stacktrace, undefined);
+            delete expected.stacktrace;
+            // The creation time is taken when the job is built, so both the reply's and
+            // the store's lie between the clock before and after the request.
+            for (const timestamp of [actual.timestamp, expected.timestamp]) {
+              assert.ok(
+                window.from <= timestamp && timestamp <= window.to,
+                `${reply.id}: ${timestamp} outside ${window.from}..${window.to}`,
+              );
+            }
+            delete actual.timestamp;
+            delete expected.timestamp;
+            if (actual.delay === undefined && expected.delay === 0) {
+              delete expected.delay;
+            }
+          }
+          assert.deepEqual(actual, expected, reply.id);
+        };
+        // The producer queue's jobs by id and the names they were added with.
+        const NAMES = {
+          "dj-1": "seed-name",
+          "dj-2": "bulk-a",
+          "dj-3": "bulk-b",
+          "p-1": "pri-1",
+          "p-2": "pri-2",
+          "p-3": "pri-3",
+          "plain-1": "default",
+          "lw-1": "default",
+          "lw-x": "default",
+          "flow-parent": "flow-parent",
+          "flow-child": "flow-child",
+        };
+        // The ids of a page of producer jobs, after checking each job's name and shape.
+        const pub = async (jobs) => {
+          for (const job of jobs) {
+            await sameAsStore(producer, job);
+            // Flow jobs also carry parentKey, which assertPublicJob allows.
+            (job.id.startsWith("flow-") ? assertPublicJob : assertJobShape)(
+              job,
+            );
+            assert.equal(job.name, NAMES[job.id], job.id);
+          }
+          return ids(jobs);
+        };
 
-      // Ordered: reads and reversible writes first, destructive last, so an
-      // earlier probe never invalidates a later one.
-      const probes = [
-        ["addBulk", { payload: [{ name: "bulk", data: { n: 1 } }] }],
-        ["getJob", { jobId }],
-        ["getJobs", { types: ["delayed"] }],
-        ["getJobState", { jobId }],
-        ["getJobCounts", {}],
-        ["getCountsPerPriority", { priorities: [0, 1] }],
-        ["addJobLog", { jobId, logRow: "parity log" }],
-        ["getJobLogs", { jobId }],
-        ["changePriority", { jobId, priority: 2 }],
-        ["changeDelay", { jobId, delay: 30000 }],
-        ["getDelayed", {}],
-        ["getPrioritized", {}],
-        ["promoteJob", { jobId }],
-        ["promoteJobs", {}],
-        ["getDeduplicationJobId", { deduplicationId: "parity-dedup" }],
-        ["removeDeduplicationKey", { deduplicationId: "parity-dedup" }],
-        ["getVersion", {}],
-        ["isPaused", {}],
-        ["isMaxed", {}],
-        ["pause", {}],
-        ["resume", {}],
-        ["getGlobalConcurrency", {}],
-        ["setGlobalConcurrency", { concurrency: 5 }],
-        ["removeGlobalConcurrency", {}],
-        ["setGlobalRateLimit", { max: 10, duration: 1000 }],
-        ["getGlobalRateLimit", {}],
-        ["getRateLimitTtl", { maxJobs: 10 }],
-        ["removeGlobalRateLimit", {}],
-        ["rateLimit", { duration: 1000 }],
-        ["removeRateLimitKey", {}],
-        [
-          "upsertJobScheduler",
-          {
-            schedulerId: "parity-scheduler",
-            repeat: { pattern: "0 0 * * *" },
+        // ---- PRODUCER queue: add, addBulk, getJob, getJobs, delayed, prioritized ----
+        const seedFrom = Date.now();
+        const seed = await p("add", {
+          jobName: "seed-name",
+          jobData: { k: "v" },
+          payload: "ignored: jobData wins",
+          command: "unrelated upstream value",
+          jobopts: { jobId: "dj-1", delay: 600000, attempts: 3 },
+        });
+        const seedWindow = { from: seedFrom, to: Date.now() };
+        assertJobShape(seed);
+        await sameAsStore(producer, seed, "created", seedWindow);
+        assert.equal(seed.id, "dj-1");
+        assert.equal(seed.name, "seed-name");
+        assert.deepEqual(seed.data, { k: "v" });
+        assert.equal(seed.opts.attempts, 3);
+        assert.equal(seed.delay, 600000);
+        const storedSeed = await producer.getJob("dj-1");
+        assert.equal(storedSeed.name, "seed-name");
+        assert.deepEqual(storedSeed.data, { k: "v" });
+        assert.equal(storedSeed.opts.attempts, 3);
+        assert.equal(storedSeed.opts.delay, 600000);
+
+        const plainFrom = Date.now();
+        const plain = await p("add", {
+          payload: "plain",
+          jobopts: { jobId: "plain-1" },
+        });
+        const plainWindow = { from: plainFrom, to: Date.now() };
+        assertJobShape(plain);
+        await sameAsStore(producer, plain, "created", plainWindow);
+        assert.equal(plain.name, "default");
+        assert.deepEqual(plain.data, { payload: "plain" });
+        assert.deepEqual((await producer.getJob("plain-1")).data, {
+          payload: "plain",
+        });
+
+        const bulkFrom = Date.now();
+        const bulk = await p("addBulk", {
+          payload: [
+            {
+              name: "bulk-a",
+              data: { n: 1 },
+              opts: { jobId: "dj-2", delay: 700000 },
+            },
+            {
+              name: "bulk-b",
+              data: { n: 2 },
+              opts: { jobId: "dj-3", delay: 800000, attempts: 2 },
+            },
+            {
+              name: "pri-1",
+              data: { n: 3 },
+              opts: { jobId: "p-1", priority: 1 },
+            },
+            {
+              name: "pri-2",
+              data: { n: 4 },
+              opts: { jobId: "p-2", priority: 2 },
+            },
+            {
+              name: "pri-3",
+              data: { n: 5 },
+              opts: { jobId: "p-3", priority: 3 },
+            },
+          ],
+        });
+        assert.deepEqual(ids(bulk), ["dj-2", "dj-3", "p-1", "p-2", "p-3"]);
+        assert.deepEqual(
+          bulk.map((job) => job.name),
+          ["bulk-a", "bulk-b", "pri-1", "pri-2", "pri-3"],
+        );
+        const bulkWindow = { from: bulkFrom, to: Date.now() };
+        for (const job of bulk) {
+          await sameAsStore(producer, job, "created", bulkWindow);
+        }
+        // The reply itself carries each job's own data and options.
+        assert.deepEqual(
+          bulk.map((job) => job.data),
+          [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }],
+        );
+        assert.deepEqual(
+          bulk.map((job) => [
+            job.opts.delay,
+            job.opts.attempts,
+            job.opts.priority,
+          ]),
+          [
+            [700000, 0, undefined],
+            [800000, 2, undefined],
+            [undefined, 0, 1],
+            [undefined, 0, 2],
+            [undefined, 0, 3],
+          ],
+        );
+        const storedBulk = await producer.getJob("dj-3");
+        assert.equal(storedBulk.name, "bulk-b");
+        assert.deepEqual(storedBulk.data, { n: 2 });
+        assert.equal(storedBulk.opts.attempts, 2);
+        assert.equal(storedBulk.opts.delay, 800000);
+        assert.equal((await producer.getJob("p-2")).opts.priority, 2);
+
+        // A bulk entry without opts gets its id from the store, and the reply must carry it.
+        // The job is removed at once, so the counts below do not change.
+        const generatedFrom = Date.now();
+        const generatedReply = await p("addBulk", {
+          payload: [{ name: "bulk-gen", data: { n: 9 } }],
+        });
+        assert.equal(generatedReply.length, 1);
+        const [generated] = generatedReply;
+        assert.equal(typeof generated.id, "string");
+        assertJobShape(generated);
+        assert.equal(generated.name, "bulk-gen");
+        assert.deepEqual(generated.data, { n: 9 });
+        await sameAsStore(producer, generated, "created", {
+          from: generatedFrom,
+          to: Date.now(),
+        });
+        assert.ok(generated.id.length > 0, "a generated id");
+        const storedGenerated = await producer.getJob(generated.id);
+        assert.equal(storedGenerated.name, "bulk-gen");
+        assert.deepEqual(storedGenerated.data, { n: 9 });
+        await producer.remove(generated.id);
+        await assertJobGone(producer, generated.id);
+
+        const fetchedPlain = await p("getJob", { jobId: "dj-2" });
+        // Replies carry exactly the public job fields: none of BullMQ's internals
+        // (stalledCounter, token, queue, scripts, ...) leak through.
+        for (const reply of [
+          fetchedPlain,
+          ...(await p("getJobs", { types: ["delayed"] })),
+          ...(await p("getDelayed")),
+          ...bulk,
+        ]) {
+          assertJobShape(reply);
+        }
+        // jobid: "" is an empty legacy field, which must not shadow jobId.
+        const fetched = await p("getJob", { jobId: "dj-2", jobid: "" });
+        assertJobShape(fetched);
+        await sameAsStore(producer, fetched);
+        assert.equal(fetched.id, "dj-2");
+        assert.equal(fetched.name, "bulk-a");
+        assert.deepEqual(fetched.data, { n: 1 });
+        // A legacy jobid that is empty is ignored, not rejected: no jobId, no job.
+        assert.deepEqual(await p("getJob", { jobid: "" }), UNDEFINED);
+        // An own msg.jobid of undefined next to a valid jobId is ignored as well.
+        exercised.add("getJob");
+        const legacy = (
+          await request(nr, $, "legacy", { cmd: "getJob", jobId: "dj-2" }, 5000)
+        ).payload;
+        assertJobShape(legacy);
+        await sameAsStore(producer, legacy);
+        assert.equal(legacy.id, "dj-2");
+        assert.equal(legacy.name, "bulk-a");
+        assert.deepEqual(
+          await p("getJob", { jobId: "no-such-job" }),
+          UNDEFINED,
+        );
+
+        // Delayed jobs sort by the time they are due: dj-1 (600 s), dj-2, dj-3. The delays
+        // are far beyond the body deadline, so the changeDelay order check below cannot race them.
+        assert.deepEqual(await pub(await p("getDelayed")), [
+          "dj-1",
+          "dj-2",
+          "dj-3",
+        ]);
+        assert.deepEqual(
+          await pub(await p("getDelayed", { start: 1, end: 1 })),
+          ["dj-2"],
+        );
+        // A page of three at an offset of two holds only the last of the three.
+        assert.deepEqual(
+          await pub(await p("getDelayed", { start: 2, end: 4 })),
+          ["dj-3"],
+        );
+        // With six delayed jobs the same page is full: the third to fifth jobs. The three
+        // extra jobs are due after dj-3 and are removed again at once.
+        const extraDelayed = ["dj-4", "dj-5", "dj-6"];
+        for (const [index, jobId] of extraDelayed.entries()) {
+          await producer.add("extra", jobId, {
+            jobId,
+            delay: 900000 + index * 100000,
+          });
+        }
+        assert.deepEqual(ids(await p("getDelayed", { start: 2, end: 4 })), [
+          "dj-3",
+          "dj-4",
+          "dj-5",
+        ]);
+        for (const jobId of extraDelayed) {
+          await producer.remove(jobId);
+        }
+        assert.deepEqual(
+          await pub(await p("getDelayed", { start: 0, end: 1 })),
+          ["dj-1", "dj-2"],
+        );
+        // A page wider than two jobs, so a cap on the page size cannot pass.
+        assert.deepEqual(
+          await pub(await p("getDelayed", { start: 0, end: 2 })),
+          ["dj-1", "dj-2", "dj-3"],
+        );
+        // getJobs defaults to newest first (asc false) and to every state.
+        assert.deepEqual(
+          await pub(await p("getJobs", { types: ["delayed"] })),
+          ["dj-3", "dj-2", "dj-1"],
+        );
+        assert.deepEqual(
+          await pub(await p("getJobs", { types: ["delayed"], asc: true })),
+          ["dj-1", "dj-2", "dj-3"],
+        );
+        assert.deepEqual(
+          await pub(
+            await p("getJobs", {
+              types: ["delayed"],
+              start: 1,
+              end: 1,
+              asc: true,
+            }),
+          ),
+          ["dj-2"],
+        );
+        assert.deepEqual(
+          await pub(
+            await p("getJobs", { types: ["delayed"], start: 0, end: 1 }),
+          ),
+          ["dj-3", "dj-2"],
+        );
+        // A flow parent whose child has not run waits in "waiting-children", a state
+        // that the default (no types) query must include.
+        await request(nr, $, "flow", {
+          payload: {
+            name: "flow-parent",
+            queueName: "paritycasts",
+            data: { role: "parent" },
+            opts: { jobId: "flow-parent" },
+            children: [
+              {
+                name: "flow-child",
+                queueName: "paritycasts",
+                data: { role: "child" },
+                opts: { jobId: "flow-child" },
+              },
+            ],
           },
-        ],
-        ["getJobScheduler", { schedulerId: "parity-scheduler" }],
-        ["getJobSchedulers", {}],
-        ["getJobSchedulersCount", {}],
-        ["removeJobScheduler", { schedulerId: "parity-scheduler" }],
-        ["retryJobs", {}],
-        ["exportPrometheusMetrics", {}],
-        ["removeJob", { jobId }],
-        ["clean", { grace: 0, state: "completed" }],
-        ["drain", {}],
-        ["stopAndRemoveAllJobs", {}],
-      ];
+        });
+        assert.equal(
+          await p("getJobState", { jobId: "flow-parent" }),
+          "waiting-children",
+        );
+        // The order is BullMQ's own for the default query, and the child's parentKey is
+        // the raw value on the stored job (read from the inspector, not via serializeJob).
+        const everyJob = await p("getJobs");
+        assert.deepEqual(
+          await pub(everyJob),
+          ids(await producer.getJobs(undefined, 0, -1, false)),
+        );
+        const storedChild = await producer.getJob("flow-child");
+        assert.match(storedChild.parentKey, /flow-parent/);
+        assert.equal(
+          everyJob.find((job) => job.id === "flow-child").parentKey,
+          storedChild.parentKey,
+        );
+        assert.deepEqual((await pub(everyJob)).sort(), [
+          "dj-1",
+          "dj-2",
+          "dj-3",
+          "flow-child",
+          "flow-parent",
+          "p-1",
+          "p-2",
+          "p-3",
+          "plain-1",
+        ]);
+        // Removing the parent takes its child with it.
+        assert.equal(await p("removeJob", { jobId: "flow-parent" }), true);
+        await assertJobGone(producer, "flow-child");
 
-      // retryJob needs a job in a failed state, which this producer-only
-      // flow has no way to create: nothing here runs a job, let alone fails
-      // one. It is exercised on a live backend by the cancelJob test, whose
-      // retries go through the same job.retry() path.
-      const excused = new Map([
-        ["retryJob", "needs a failed job; covered by the cancelJob test"],
-        ["add", "used above to seed this test"],
-      ]);
+        const prioritized = await p("getPrioritized");
+        assert.deepEqual(ids(prioritized), ["p-1", "p-2", "p-3"]);
+        assert.deepEqual(
+          prioritized.map((job) => job.name),
+          ["pri-1", "pri-2", "pri-3"],
+        );
+        prioritized.forEach((job) => assertJobShape(job));
+        assert.deepEqual(
+          await pub(await p("getPrioritized", { start: 1, end: 2 })),
+          ["p-2", "p-3"],
+        );
+        assert.deepEqual(
+          await pub(await p("getPrioritized", { start: 0, end: 0 })),
+          ["p-1"],
+        );
+        // A page of three at an offset of two holds only the last of the three.
+        assert.deepEqual(
+          await pub(await p("getPrioritized", { start: 2, end: 4 })),
+          ["p-3"],
+        );
+        // With a fourth prioritized job, a page that ends inside the list must stop at its
+        // end index: { start: 1, end: 2 } is two jobs, not three. The job is then removed.
+        await p("add", {
+          jobName: "pri-4",
+          payload: "fourth",
+          jobopts: { jobId: "p-4", priority: 4 },
+        });
+        assert.deepEqual(
+          await pub(await p("getPrioritized", { start: 1, end: 2 })),
+          ["p-2", "p-3"],
+        );
+        assert.equal(await p("removeJob", { jobId: "p-4" }), true);
 
-      const covered = new Set([
-        ...probes.map(([command]) => command),
-        ...excused.keys(),
-      ]);
-      assert.deepEqual(
-        [...declared].filter((command) => !covered.has(command)).sort(),
-        [],
-        "every msg.cmd in lib/commands.js must be exercised here or excused with a reason",
-      );
-      assert.deepEqual(
-        [...covered].filter((command) => !declared.has(command)).sort(),
-        [],
-        "this list names a command the dispatch switch no longer has",
-      );
+        assert.equal(await p("getJobState", { jobId: "dj-1" }), "delayed");
+        assert.equal(await p("getJobState", { jobId: "p-1" }), "prioritized");
+        assert.equal(await p("getJobState", { jobId: "plain-1" }), "waiting");
+        assert.deepEqual(
+          await p("getJobCounts", { types: ["delayed", "prioritized"] }),
+          { delayed: 3, prioritized: 3 },
+        );
+        const allCounts = await p("getJobCounts");
+        // With no types, every state is counted, the same as BullMQ's own default.
+        assert.deepEqual(allCounts, await producer.getJobCounts());
+        assert.equal(allCounts.prioritized, 3);
+        assert.equal(allCounts.delayed, 3);
+        assert.equal(allCounts.waiting, 1);
+        assert.equal(allCounts.completed, 0);
+        assert.equal("paused" in allCounts, false);
+        assert.deepEqual(
+          await p("getCountsPerPriority", { priorities: [1, 3, 9] }),
+          {
+            1: 1,
+            3: 1,
+            9: 0,
+          },
+        );
 
-      for (const [command, fields] of probes) {
-        // A failing command reaches the Catch node, and one that sends nothing times out
-        // after its own short deadline, so the first divergence fails immediately by name.
-        // Collecting them all instead would spend the whole test budget re-timing-out on
-        // every remaining probe and report only that the test timed out.
-        try {
-          await request(nr, $, "cmd", { cmd: command, ...fields }, 5000);
-        } catch (err) {
-          assert.fail(
-            `${adapter.name} could not run msg.cmd "${command}": ${err.message}`,
+        // ---- logs: more entries than one page ----
+        for (let row = 1; row <= 6; row += 1) {
+          assert.equal(
+            await p("addJobLog", { jobId: "dj-1", logRow: `row-${row}` }),
+            row,
           );
         }
+        // keepLogs trims the log to its newest five entries.
+        assert.equal(
+          await p("addJobLog", { jobId: "dj-1", logRow: "row-7", keepLogs: 5 }),
+          5,
+        );
+        const rows = ["row-3", "row-4", "row-5", "row-6", "row-7"];
+        assert.deepEqual(await producer.getJobLogs("dj-1"), {
+          logs: rows,
+          count: 5,
+        });
+        assert.deepEqual(await p("getJobLogs", { jobId: "dj-1" }), {
+          logs: rows,
+          count: 5,
+        });
+        assert.deepEqual(
+          await p("getJobLogs", { jobId: "dj-1", start: 1, end: 2 }),
+          { logs: ["row-4", "row-5"], count: 5 },
+        );
+        assert.deepEqual(
+          await p("getJobLogs", {
+            jobId: "dj-1",
+            start: 0,
+            end: 1,
+            asc: false,
+          }),
+          { logs: ["row-7", "row-6"], count: 5 },
+        );
+        assert.deepEqual(
+          await p("getJobLogs", {
+            jobId: "dj-1",
+            start: 1,
+            end: 2,
+            asc: false,
+          }),
+          { logs: ["row-6", "row-5"], count: 5 },
+        );
+
+        // ---- priorities, delay changes, promotion ----
+        // lifo does not change a non-zero priority: the job stays prioritized at 9.
+        const reprioritized = await p("changePriority", {
+          jobId: "p-3",
+          priority: 9,
+          lifo: true,
+        });
+        assertJobShape(reprioritized);
+        await sameAsStore(producer, reprioritized);
+        assert.equal(reprioritized.id, "p-3");
+        assert.equal(reprioritized.name, "pri-3");
+        // The reply describes the job after the change.
+        assert.equal(reprioritized.priority, 9);
+        assert.equal((await producer.getJob("p-3")).priority, 9);
+        assert.deepEqual(
+          await p("getCountsPerPriority", { priorities: [3, 9] }),
+          {
+            3: 0,
+            9: 1,
+          },
+        );
+        // Counts above one: two more jobs share priority 7.
+        for (const jobId of ["pp-a", "pp-b"]) {
+          await p("add", { payload: jobId, jobopts: { jobId, priority: 7 } });
+        }
+        assert.deepEqual(
+          await p("getCountsPerPriority", { priorities: [3, 7, 9] }),
+          { 3: 0, 7: 2, 9: 1 },
+        );
+        assert.deepEqual(await producer.getCountsPerPriority([3, 7, 9]), {
+          3: 0,
+          7: 2,
+          9: 1,
+        });
+        // lifo only matters when the new priority is 0: the job joins the front of
+        // the waiting list (processed first) instead of the back.
+        for (const [jobId, priority] of [
+          ["lw-1", 0],
+          ["lw-x", 5],
+        ]) {
+          await p("add", { payload: jobId, jobopts: { jobId, priority } });
+        }
+        await p("changePriority", { jobId: "lw-x", priority: 0, lifo: true });
+        assert.deepEqual(ids(await producer.getWaiting()), [
+          "lw-x",
+          "plain-1",
+          "lw-1",
+        ]);
+        // With lifo: false the job joins the back of the waiting list instead.
+        await p("add", {
+          payload: "lw-y",
+          jobopts: { jobId: "lw-y", priority: 5 },
+        });
+        await p("changePriority", { jobId: "lw-y", priority: 0, lifo: false });
+        assert.deepEqual(ids(await producer.getWaiting()), [
+          "lw-x",
+          "plain-1",
+          "lw-1",
+          "lw-y",
+        ]);
+        // Removed again, so the later waiting-list checks do not change.
+        await producer.remove("lw-y");
+
+        // A delay under one second is kept exactly. The checks read the delay field, not
+        // the job's state, so the job becoming due does not matter; it is removed at once.
+        await producer.add("short", "cd-short", {
+          jobId: "cd-short",
+          delay: 600000,
+        });
+        const shortened = await p("changeDelay", {
+          jobId: "cd-short",
+          delay: 500,
+        });
+        assert.equal(shortened.delay, 500);
+        assert.equal((await producer.getJob("cd-short")).delay, 500);
+        await producer.remove("cd-short");
+
+        const changed = await p("changeDelay", {
+          jobId: "dj-2",
+          delay: 300500,
+        });
+        assertJobShape(changed);
+        await sameAsStore(producer, changed);
+        assert.equal(changed.name, "bulk-a");
+        assert.equal(changed.delay, 300500);
+        assert.equal((await producer.getJob("dj-2")).delay, 300500);
+        assert.deepEqual(await pub(await p("getDelayed")), [
+          "dj-2",
+          "dj-1",
+          "dj-3",
+        ]);
+
+        const promoted = await p("promoteJob", { jobId: "dj-3" });
+        assertJobShape(promoted);
+        await sameAsStore(producer, promoted);
+        assert.equal(promoted.id, "dj-3");
+        assert.equal(promoted.name, "bulk-b");
+        assert.equal(promoted.delay, 0);
+        assert.equal(await producer.getJobState("dj-3"), "waiting");
+        assert.equal(await producer.getJobState("dj-1"), "delayed");
+        assert.deepEqual(await p("promoteJobs"), UNDEFINED);
+        assert.equal(await producer.getJobState("dj-1"), "waiting");
+        assert.equal(await producer.getJobState("dj-2"), "waiting");
+        assert.equal(await producer.getDelayedCount(), 0);
+        // A waiting-only query, whole and one page at a time.
+        assert.deepEqual(
+          (await pub(await p("getJobs", { types: ["waiting"] }))).sort(),
+          ["dj-1", "dj-2", "dj-3", "lw-1", "lw-x", "plain-1"],
+        );
+        // Each page is what BullMQ itself returns for the same arguments (the two backends
+        // order a waiting page differently, so the ids are compared per backend).
+        for (const [start, end, length] of [
+          [1, 2, 2],
+          [2, 3, 2],
+          [4, 9, 2],
+        ]) {
+          const page = await pub(
+            await p("getJobs", { types: ["waiting"], start, end, asc: true }),
+          );
+          assert.equal(page.length, length);
+          assert.deepEqual(
+            page,
+            ids(await producer.getJobs(["waiting"], start, end, true)),
+          );
+        }
+
+        // ---- missing jobs: the documented error, through Catch ----
+        for (const [cmd, fields] of [
+          ["getJobState", {}],
+          ["removeJob", {}],
+          ["retryJob", { state: "completed" }],
+          ["changeDelay", { delay: 1000 }],
+          ["promoteJob", {}],
+          ["changePriority", { priority: 2 }],
+        ]) {
+          exercised.add(cmd);
+          await assert.rejects(
+            request(
+              nr,
+              $,
+              "cmd",
+              { cmd, jobId: "no-such-job", ...fields },
+              5000,
+            ),
+            /cmd failed: (Error: )?Job not found: no-such-job$/,
+            cmd,
+          );
+        }
+
+        // ---- deduplication ----
+        await p("add", {
+          payload: "dedup me",
+          jobopts: { jobId: "dd-1", deduplication: { id: "dedup-x" } },
+        });
+        assert.equal(
+          await p("getDeduplicationJobId", { deduplicationId: "dedup-x" }),
+          "dd-1",
+        );
+        assert.equal(
+          await p("getDeduplicationJobId", { deduplicationId: "dedup-none" }),
+          null,
+        );
+        assert.equal(
+          await p("removeDeduplicationKey", { deduplicationId: "dedup-x" }),
+          1,
+        );
+        assert.equal(await producer.getDeduplicationJobId("dedup-x"), null);
+        // Clearing the key leaves the job itself queued.
+        assert.equal(await producer.getJobState("dd-1"), "waiting");
+        assert.equal(
+          await p("removeDeduplicationKey", { deduplicationId: "dedup-x" }),
+          0,
+        );
+
+        // ---- queue state: pause, concurrency, rate limits ----
+        assert.equal(await p("isPaused"), false);
+        assert.equal(await p("pause"), true);
+        assert.equal(await p("isPaused"), true);
+        assert.equal(await producer.isPaused(), true);
+        assert.equal(await p("resume"), true);
+        assert.equal(await producer.isPaused(), false);
+
+        assert.equal(await p("getGlobalConcurrency"), null);
+        assert.equal(await p("setGlobalConcurrency", { concurrency: 7 }), true);
+        assert.equal(await p("getGlobalConcurrency"), 7);
+        assert.equal(await producer.getGlobalConcurrency(), 7);
+        assert.equal(await p("removeGlobalConcurrency"), 1);
+        assert.equal(await producer.getGlobalConcurrency(), null);
+        assert.equal(await p("removeGlobalConcurrency"), 0);
+
+        // The documented { max, duration } object in msg.payload is accepted too.
+        assert.equal(
+          await p("setGlobalRateLimit", {
+            payload: { max: 7, duration: 3000 },
+          }),
+          true,
+        );
+        assert.deepEqual(await p("getGlobalRateLimit"), {
+          max: 7,
+          duration: 3000,
+        });
+        assert.deepEqual(await producer.getGlobalRateLimit(), {
+          max: 7,
+          duration: 3000,
+        });
+        assert.equal(
+          await p("setGlobalRateLimit", { max: 2, duration: 1000 }),
+          true,
+        );
+        assert.deepEqual(await producer.getGlobalRateLimit(), {
+          max: 2,
+          duration: 1000,
+        });
+        assert.equal(await p("removeGlobalRateLimit"), 2);
+        assert.equal(await producer.getGlobalRateLimit(), null);
+        assert.equal(await p("removeGlobalRateLimit"), 0);
+
+        assert.equal(await p("rateLimit", { duration: 45000 }), true);
+        const ttl = await p("getRateLimitTtl", { maxJobs: 1 });
+        assert.ok(ttl > 30000 && ttl <= 45000, `rate limit ttl ${ttl}`);
+        assert.equal(await p("removeRateLimitKey"), 1);
+        assert.equal(await p("getRateLimitTtl", { maxJobs: 1 }), 0);
+        assert.equal(await p("removeRateLimitKey"), 0);
+
+        // ---- misc reads ----
+        assert.equal(
+          await p("getVersion"),
+          `bullmq:${require("../package.json").dependencies.bullmq}`,
+        );
+        const metrics = await p("exportPrometheusMetrics");
+        assert.match(metrics, /queue="paritycasts"/);
+        assert.equal(await p("isMaxed"), false);
+
+        // ---- removeJob, drain ----
+        assert.equal(await p("removeJob", { jobId: "plain-1" }), true);
+        await assertJobGone(producer, "plain-1");
+        await assert.rejects(
+          request(nr, $, "cmd", { cmd: "removeJob", jobId: "plain-1" }, 5000),
+          /Job not found: plain-1$/,
+        );
+        await p("add", {
+          payload: "late",
+          jobopts: { jobId: "dj-late", delay: 600000 },
+        });
+        // drain keeps delayed jobs by default and removes them with delayed: true. It also
+        // removes prioritized jobs, which a worker would otherwise still process.
+        assert.ok(
+          (await producer.getJobCounts("prioritized")).prioritized > 0,
+          "prioritized jobs exist before drain",
+        );
+        assert.equal(await p("drain"), true);
+        assert.equal((await producer.getJobCounts("waiting")).waiting, 0);
+        assert.equal(
+          (await producer.getJobCounts("prioritized")).prioritized,
+          0,
+        );
+        assert.equal(await producer.getDelayedCount(), 1);
+        // drain with delayed: true removes waiting and prioritized jobs too, not only
+        // the delayed ones.
+        await p("add", { payload: "w", jobopts: { jobId: "dr-w" } });
+        await p("add", {
+          payload: "pr",
+          jobopts: { jobId: "dr-p", priority: 5 },
+        });
+        assert.deepEqual(
+          await producer.getJobCounts("waiting", "prioritized", "delayed"),
+          { waiting: 1, prioritized: 1, delayed: 1 },
+        );
+        assert.equal(await p("drain", { delayed: true }), true);
+        assert.deepEqual(
+          await producer.getJobCounts("waiting", "prioritized", "delayed"),
+          { waiting: 0, prioritized: 0, delayed: 0 },
+        );
+
+        // ---- Job Schedulers ----
+        const base = Date.now() + 3600000;
+        const firstJobs = [];
+        const upsertWindows = [];
+        const PATTERN = {
+          "s-1": "* * * * *",
+          "s-2": "*/5 * * * *",
+          "s-3": "* * * * *",
+          "s-4": "*/10 * * * *",
+        };
+        const TZ = {
+          "s-1": "UTC",
+          "s-2": "Pacific/Auckland",
+          "s-3": "Asia/Tokyo",
+          "s-4": "Europe/Paris",
+        };
+        for (const [k, tz] of [
+          [1, "UTC"],
+          [2, "Pacific/Auckland"],
+          [3, "Asia/Tokyo"],
+          [4, "Europe/Paris"],
+        ]) {
+          const upsertFrom = Date.now();
+          const first = await p("upsertJobScheduler", {
+            schedulerId: `s-${k}`,
+            repeat: {
+              pattern: PATTERN[`s-${k}`],
+              tz,
+              startDate: base + k * 3600000,
+            },
+            template: {
+              name: `tpl-${k}`,
+              data: { k },
+              opts: { attempts: k + 1 },
+            },
+          });
+          assert.equal(first.name, `tpl-${k}`);
+          assert.deepEqual(first.data, { k });
+          firstJobs.push(first);
+          upsertWindows.push({ from: upsertFrom, to: Date.now() });
+        }
+        const scheduler = await p("getJobScheduler", { schedulerId: "s-2" });
+        // Scheduler replies carry exactly the public scheduler fields (no template), and
+        // the upsert's reply is the scheduler's first job.
+        for (const reply of [scheduler, ...(await p("getJobSchedulers"))]) {
+          assert.deepEqual(Object.keys(reply).sort(), SCHEDULER_KEYS);
+        }
+        for (const [index, first] of firstJobs.entries()) {
+          assertJobShape(first);
+          await sameAsStore(producer, first, "created", upsertWindows[index]);
+          assert.match(first.id, new RegExp(`^repeat:s-${index + 1}:\\d+`));
+          assert.equal(
+            (await producer.getJob(first.id)).name,
+            `tpl-${index + 1}`,
+          );
+        }
+        assert.equal(scheduler.key, "s-2");
+        assert.equal(scheduler.pattern, "*/5 * * * *");
+        assert.equal(scheduler.tz, "Pacific/Auckland");
+        assert.equal(scheduler.name, "tpl-2");
+        // Every scheduler keeps the exact requested start date, in the reply and in the store.
+        for (const k of [1, 2, 3, 4]) {
+          const expected = base + k * 3600000;
+          assert.equal(
+            (await p("getJobScheduler", { schedulerId: `s-${k}` })).startDate,
+            expected,
+          );
+          assert.equal(
+            (await producer.getJobScheduler(`s-${k}`)).startDate,
+            expected,
+          );
+        }
+        const storedScheduler = await producer.getJobScheduler("s-2");
+        assert.equal(storedScheduler.tz, "Pacific/Auckland");
+        assert.equal(storedScheduler.pattern, "*/5 * * * *");
+        assert.equal(storedScheduler.template.data.k, 2);
+        assert.equal(storedScheduler.template.opts.attempts, 3);
+        assert.equal(await p("getJobSchedulersCount"), 4);
+        // Schedulers sort by next run; the default is ascending, unlike getJobs.
+        // The keys of a list of schedulers. Each reply is compared whole with what the
+        // package's own serializeScheduler makes of the inspector's read of the same
+        // scheduler, and its fields are checked against what was configured.
+        const keys = async (list) => {
+          const result = [];
+          for (const item of list) {
+            assert.deepEqual(Object.keys(item).sort(), SCHEDULER_KEYS);
+            assert.equal(item.pattern, PATTERN[item.key]);
+            assert.equal(item.name, `tpl-${item.key.slice(2)}`);
+            assert.equal(item.tz, TZ[item.key]);
+            assert.deepEqual(
+              asJson(item),
+              JSON.parse(
+                JSON.stringify(
+                  serializeScheduler(await producer.getJobScheduler(item.key)),
+                ),
+              ),
+            );
+            result.push(item.key);
+          }
+          return result;
+        };
+        // The single lookup is held to the same whole-reply check.
+        assert.deepEqual(await keys([scheduler]), ["s-2"]);
+        assert.deepEqual(await keys(await p("getJobSchedulers")), [
+          "s-1",
+          "s-2",
+          "s-3",
+          "s-4",
+        ]);
+        assert.deepEqual(
+          await keys(await p("getJobSchedulers", { start: 1, end: 1 })),
+          ["s-2"],
+        );
+        assert.deepEqual(
+          await keys(
+            await p("getJobSchedulers", { start: 0, end: 1, asc: false }),
+          ),
+          ["s-4", "s-3"],
+        );
+        // Descending pages of two and of three at a non-zero offset.
+        assert.deepEqual(
+          await keys(
+            await p("getJobSchedulers", { start: 1, end: 2, asc: false }),
+          ),
+          ["s-3", "s-2"],
+        );
+        assert.deepEqual(
+          await keys(
+            await p("getJobSchedulers", { start: 1, end: 3, asc: false }),
+          ),
+          ["s-3", "s-2", "s-1"],
+        );
+        // Removing a scheduler also removes its pending job.
+        assert.equal(await producer.getJobState(firstJobs[1].id), "delayed");
+        assert.equal(
+          await p("removeJobScheduler", { schedulerId: "s-2" }),
+          true,
+        );
+        await assertJobGone(producer, firstJobs[1].id);
+        assert.equal(await p("getJobSchedulersCount"), 3);
+        assert.equal(await producer.getJobSchedulersCount(), 3);
+        assert.deepEqual(await keys(await p("getJobSchedulers")), [
+          "s-1",
+          "s-3",
+          "s-4",
+        ]);
+        assert.equal(await producer.getJobScheduler("s-2"), undefined);
+        // Gone: a second lookup finds nothing and a second removal reports false.
+        assert.deepEqual(
+          await p("getJobScheduler", { schedulerId: "s-2" }),
+          UNDEFINED,
+        );
+        assert.equal(
+          await p("removeJobScheduler", { schedulerId: "s-2" }),
+          false,
+        );
+
+        // ---- WORKER queue: finished jobs and an active job ----
+        let lastActive;
+        // Worker jobs are named differently from their ids, so a name cannot pass for an id.
+        const wname = (jobId) => `name-${jobId}`;
+        // The wait for a job's activation is armed (cursor plus job-specific predicate)
+        // BEFORE the add that causes it, then both the add's reply and the activation
+        // are awaited, so a fast activation cannot be missed.
+        async function addAndActivate(jobId, fields = {}) {
+          // Promise.all evaluates its inputs in order: the wait is registered first, then
+          // the add starts, and both outcomes are observed.
+          const [activation] = await Promise.all([
+            nr.waitFor(
+              "debug",
+              (d) => d.id === $("active") && d.msg.bull.jobId === jobId,
+              { ms: 10000, after: lastActive?.seq },
+            ),
+            w("add", {
+              jobName: wname(jobId),
+              payload: jobId,
+              jobopts: { jobId },
+              ...fields,
+            }),
+          ]);
+          lastActive = activation;
+          return lastActive.data.msg;
+        }
+        // Adds the job, waits for its activation, and finishes it. The NEXT activation
+        // (concurrency 1) proves that the previous job is final in the store, so no
+        // store polling is needed; the last job here stays active on purpose.
+        async function finish(jobId, action) {
+          const active = await addAndActivate(jobId);
+          if (action === "complete") {
+            await request(nr, $, "job", {
+              ...active,
+              cmd: "complete",
+              result: `result-${jobId}`,
+            });
+          } else {
+            await nr.send($("job-in"), {
+              ...active,
+              cmd: "fail",
+              error: `failure-${jobId}`,
+            });
+          }
+        }
+        // getRateLimitTtl with a global limit of 7 per minute: one job activated (an
+        // active job counts against the limit), so the TTL is positive when the question
+        // is "have 1 jobs run?" and 0 when it is "have 7?". removeOnComplete keeps this
+        // job out of the finished-job counts below.
+        assert.equal(
+          await w("setGlobalRateLimit", { max: 7, duration: 60000 }),
+          true,
+        );
+        const limited = await addAndActivate("rl-1", {
+          jobopts: { jobId: "rl-1", removeOnComplete: true },
+        });
+        const limitTtl = await w("getRateLimitTtl", { maxJobs: 1 });
+        assert.ok(limitTtl > 0 && limitTtl <= 60000, `limit ttl ${limitTtl}`);
+        assert.equal(await w("getRateLimitTtl", { maxJobs: 7 }), 0);
+        assert.equal(await w("removeGlobalRateLimit"), 2);
+        assert.equal(await w("removeGlobalRateLimit"), 0);
+        await request(nr, $, "job", {
+          ...limited,
+          cmd: "complete",
+          result: "rl",
+        });
+        const finished = {};
+        let sentinel;
+        for (const [jobId, action] of [
+          ["c-a", "complete"],
+          ["c-b", "complete"],
+          ["c-c", "complete"],
+          ["c-d", "complete"],
+          ["c-e", "complete"],
+          ["c-f", "complete"],
+          ["c-g", "complete"],
+          ["c-h", "complete"],
+          ["f-a", "fail"],
+          ["f-b", "fail"],
+          ["f-c", "fail"],
+          ["f-d", "fail"],
+          ["f-e", "fail"],
+          ["f-f", "fail"],
+          ["s-active", "none"],
+        ]) {
+          if (action === "none") {
+            sentinel = await addAndActivate(jobId);
+          } else {
+            await finish(jobId, action);
+          }
+        }
+        for (const jobId of ["c-a", "c-b", "c-c", "c-d", "c-e", "f-a", "f-b"]) {
+          finished[jobId] = await worker.getJob(jobId);
+        }
+        assert.equal(await worker.getJobState("c-a"), "completed");
+        assert.equal(await worker.getJobState("f-d"), "failed");
+        assert.ok(finished["c-c"].finishedOn > finished["c-b"].finishedOn);
+        assert.ok(finished["f-b"].finishedOn > finished["f-a"].finishedOn);
+
+        assert.equal(await w("getJobState", { jobId: "c-a" }), "completed");
+        assert.equal(await w("getJobState", { jobId: "f-a" }), "failed");
+        assert.equal(await w("getJobState", { jobId: "s-active" }), "active");
+        assert.deepEqual(
+          await w("getJobCounts", { types: ["completed", "failed", "active"] }),
+          { completed: 8, failed: 6, active: 1 },
+        );
+        await w("add", {
+          jobName: wname("w-delayed"),
+          payload: "w-delayed",
+          jobopts: { jobId: "w-delayed", delay: 600000 },
+        });
+        const finishedIds = [
+          "c-a",
+          "c-b",
+          "c-c",
+          "c-d",
+          "c-e",
+          "c-f",
+          "c-g",
+          "c-h",
+          "f-a",
+          "f-b",
+          "f-c",
+          "f-d",
+          "f-e",
+          "f-f",
+        ];
+        // The ids of a list of worker jobs, after checking each one's public fields.
+        const wpub = async (jobs) => {
+          for (const job of jobs) {
+            await sameAsStore(worker, job);
+            assertPublicJob(job);
+            assert.equal(job.name, wname(job.id), job.id);
+          }
+          return ids(jobs);
+        };
+        // Several states at once, and every state when no types are given.
+        assert.deepEqual(
+          (
+            await wpub(
+              await w("getJobs", { types: ["completed", "failed", "delayed"] }),
+            )
+          ).sort(),
+          [...finishedIds, "w-delayed"].sort(),
+        );
+        assert.deepEqual(
+          (
+            await wpub(await w("getJobs", { types: ["delayed", "active"] }))
+          ).sort(),
+          ["s-active", "w-delayed"],
+        );
+        const everyWorkerJob = await wpub(await w("getJobs"));
+        assert.deepEqual(
+          everyWorkerJob,
+          ids(await worker.getJobs(undefined, 0, -1, false)),
+        );
+        assert.deepEqual(
+          [...everyWorkerJob].sort(),
+          [...finishedIds, "s-active", "w-delayed"].sort(),
+        );
+        // Several states with a page and a direction, all at once.
+        for (const asc of [true, false]) {
+          const page = await wpub(
+            await w("getJobs", {
+              types: ["completed", "failed"],
+              start: 2,
+              end: 4,
+              asc,
+            }),
+          );
+          // BullMQ applies the range to each state: three completed and three failed.
+          assert.equal(page.length, 6);
+          assert.deepEqual(
+            page,
+            ids(await worker.getJobs(["completed", "failed"], 2, 4, asc)),
+          );
+        }
+        // The exported samples are the store's own job counts, state by state.
+        const counts = await worker.getJobCounts();
+        const metricsText = await w("exportPrometheusMetrics");
+        const samples = {};
+        for (const line of metricsText.split("\n")) {
+          if (!line.startsWith("bullmq_job_count")) {
+            continue;
+          }
+          // Every sample line of the family is well formed and names this queue.
+          const sample = line.match(
+            /^bullmq_job_count\{queue="parityworkcasts", state="([a-z-]+)"\} (\d+)$/,
+          );
+          assert.ok(sample, `malformed sample: ${line}`);
+          assert.equal(sample[1] in samples, false, `repeated state: ${line}`);
+          samples[sample[1]] = Number(sample[2]);
+        }
+        assert.deepEqual(samples, counts);
+        // The whole export, including the completed and failed totals, is what BullMQ
+        // itself exports for this queue while it is stable.
+        assert.equal(metricsText, await worker.exportPrometheusMetrics());
+        assert.match(metricsText, /bullmq_job_completed_total/);
+        const failedJob = await w("getJob", { jobId: "f-a" });
+        assertPublicJob(failedJob);
+        await sameAsStore(worker, failedJob);
+        assert.equal(failedJob.name, wname("f-a"));
+        assert.equal(failedJob.failedReason, "failure-f-a");
+        assert.equal(
+          (await w("getJob", { jobId: "c-a" })).returnvalue,
+          "result-c-a",
+        );
+
+        // isMaxed: true only while the one active job fills the global concurrency of 1.
+        assert.equal(await w("isMaxed"), false);
+        assert.equal(await w("setGlobalConcurrency", { concurrency: 1 }), true);
+        assert.equal(await w("isMaxed"), true);
+        assert.equal(await w("removeGlobalConcurrency"), 1);
+        assert.equal(await w("isMaxed"), false);
+
+        // retryJob with state "completed": BullMQ's default is "failed", so a dropped
+        // state makes this command fail instead of moving the job.
+        const retried = await w("retryJob", {
+          jobId: "c-a",
+          state: "completed",
+        });
+        assertPublicJob(retried);
+        await sameAsStore(worker, retried, "retried");
+        assert.equal(retried.id, "c-a");
+        assert.equal(retried.name, wname("c-a"));
+        assert.equal(await worker.getJobState("c-a"), "waiting");
+        // Without msg.state a failed job is retried (the default).
+        await w("retryJob", { jobId: "f-a" });
+        assert.equal(await worker.getJobState("f-a"), "waiting");
+        // An explicit "failed" is forwarded as given.
+        // The failed job's stacktrace, read before the retry: the reply carries it (the
+        // store may clear it afterwards, as PostgreSQL does).
+        const stackBefore = (await worker.getJob("f-f")).stacktrace;
+        assert.ok(stackBefore.length > 0);
+        const explicit = await w("retryJob", { jobId: "f-f", state: "failed" });
+        assert.deepEqual(explicit.stacktrace, stackBefore);
+        assert.equal(explicit.id, "f-f");
+        assert.equal(explicit.name, wname("f-f"));
+        assert.deepEqual(explicit.data, { payload: "f-f" });
+        // A retried job keeps the record of its earlier run.
+        assertJobShape(explicit, ["failedReason", "finishedOn", "processedOn"]);
+        await sameAsStore(worker, explicit, "retried");
+        assert.equal(await worker.getJobState("f-f"), "waiting");
+        // A completed job is not a failed one: the default state refuses it.
+        await assert.rejects(
+          request(nr, $, "wcmd", { cmd: "retryJob", jobId: "c-b" }, 5000),
+          /wcmd failed:/,
+        );
+        assert.equal(await worker.getJobState("c-b"), "completed");
+
+        // retryJobs: state and timestamp select which finished jobs are moved.
+        // c-b finished before c-c, so a timestamp at c-b's finish retries only c-b,
+        // and a failed job is left alone because the state is "completed".
+        assert.deepEqual(
+          await w("retryJobs", {
+            opts: {
+              state: "completed",
+              timestamp: finished["c-b"].finishedOn,
+              count: 1,
+            },
+          }),
+          UNDEFINED,
+        );
+        assert.equal(await worker.getJobState("c-b"), "waiting");
+        assert.equal(await worker.getJobState("c-c"), "completed");
+        assert.equal(await worker.getJobState("f-b"), "failed");
+        // Failed jobs finished at or before f-b's finish: f-b, but not f-c or f-d.
+        await w("retryJobs", {
+          opts: { state: "failed", timestamp: finished["f-b"].finishedOn },
+        });
+        assert.equal(await worker.getJobState("f-b"), "waiting");
+        assert.equal(await worker.getJobState("f-c"), "failed");
+        assert.equal(await worker.getJobState("f-d"), "failed");
+        // Both states populated: five retried jobs wait, three jobs are still failed.
+        assert.deepEqual(
+          await w("getJobCounts", { types: ["waiting", "failed"] }),
+          { waiting: 5, failed: 3 },
+        );
+
+        // clean: grace keeps recent jobs, limit caps the count, state picks the set.
+        assert.deepEqual(
+          await w("clean", { grace: 3600000, limit: 5, state: "completed" }),
+          [],
+        );
+        assert.equal(await worker.getJobState("c-c"), "completed");
+        // Six completed jobs are left (c-c to c-h). Grace, limit and state together take
+        // exactly two; a limit alone takes one; the defaults (grace 0, limit 1000, state
+        // completed) take the other three.
+        const cleanedA = await w("clean", {
+          grace: 10,
+          limit: 2,
+          state: "completed",
+        });
+        assert.equal(cleanedA.length, 2);
+        assert.equal((await worker.getJobCounts("completed")).completed, 4);
+        const cleanedOne = await w("clean", { limit: 1 });
+        assert.equal(cleanedOne.length, 1);
+        assert.equal((await worker.getJobCounts("completed")).completed, 3);
+        const cleanedRest = await w("clean");
+        assert.equal(cleanedRest.length, 3);
+        assert.equal((await worker.getJobCounts("completed")).completed, 0);
+        assert.deepEqual([...cleanedA, ...cleanedOne, ...cleanedRest].sort(), [
+          "c-c",
+          "c-d",
+          "c-e",
+          "c-f",
+          "c-g",
+          "c-h",
+        ]);
+        // Grace applies to failed jobs too: nothing is old enough to go.
+        assert.deepEqual(
+          await w("clean", { grace: 3600000, state: "failed" }),
+          [],
+        );
+        assert.equal((await worker.getJobCounts("failed")).failed, 3);
+        // A positive grace that every failed job is older than, and a limit above their
+        // number: all three go.
+        const cleanedFailed = await w("clean", {
+          grace: 10,
+          limit: 20,
+          state: "failed",
+        });
+        assert.deepEqual(cleanedFailed.sort(), ["f-c", "f-d", "f-e"]);
+        assert.equal((await worker.getJobCounts("failed")).failed, 0);
+        // Complete the active job, and let the next one's activation prove it is final,
+        // so stopAndRemoveAllJobs below has one completed and one failed job to remove.
+        // The retried jobs sit in the waiting list; clear it so that the worker's next
+        // activation is the job added below.
+        assert.equal(await w("drain"), true);
+        await request(nr, $, "job", {
+          ...sentinel,
+          cmd: "complete",
+          result: "last",
+        });
+        // Each activation proves the previous job final: f-g proves s-active, f-h proves
+        // f-g, s-2 proves f-h, s-last proves s-2. They leave two failed and two completed
+        // jobs for stopAndRemoveAllJobs.
+        await finish("f-g", "fail");
+        await finish("f-h", "fail");
+        await finish("s-2", "complete");
+        const lastJob = await addAndActivate("s-last");
+        await w("add", { payload: "w-wait", jobopts: { jobId: "w-wait" } });
+        assert.equal(await worker.getJobState("w-wait"), "waiting");
+        assert.equal(await worker.getJobState("w-delayed"), "delayed");
+
+        // stopAndRemoveAllJobs: schedulers, waiting jobs, completed and failed jobs go.
+        // Two of each are seeded so that the exact ids can be compared.
+        for (const schedulerId of ["w-sched-1", "w-sched-2"]) {
+          await w("upsertJobScheduler", {
+            schedulerId,
+            repeat: { pattern: "0 0 1 1 *", startDate: base },
+            template: { name: "w-tpl" },
+          });
+        }
+        assert.equal(await worker.getJobSchedulersCount(), 2);
+        const stopped = await w("stopAndRemoveAllJobs");
+        assert.deepEqual(stopped.removedSchedulers.sort(), [
+          "w-sched-1",
+          "w-sched-2",
+        ]);
+        assert.deepEqual(stopped.cleaned.completed.sort(), ["s-2", "s-active"]);
+        assert.deepEqual(stopped.cleaned.failed.sort(), ["f-g", "f-h"]);
+        assert.deepEqual(stopped.cleaned.delayed, []);
+        assert.deepEqual(stopped.cleaned.wait, []);
+        assert.equal(await worker.getJobSchedulersCount(), 0);
+        // Only the active job is left.
+        const left = await worker.getJobCounts();
+        assert.equal(left.active, 1);
+        assert.deepEqual(
+          Object.entries(left).filter(
+            ([state, n]) => n > 0 && state !== "active",
+          ),
+          [],
+        );
+        // The active job is not claimed to be removable.
+        assert.equal(await worker.getJobState("s-last"), "active");
+
+        // retryJobs with NO options retries failed jobs (BullMQ's default state) and leaves
+        // completed ones alone. Each activation proves the previous job final.
+        await request(nr, $, "job", {
+          ...lastJob,
+          cmd: "complete",
+          result: "last",
+        });
+        await finish("f-z", "fail");
+        await finish("c-z", "complete");
+        await addAndActivate("s-final");
+        assert.equal(await worker.getJobState("f-z"), "failed");
+        assert.equal(await worker.getJobState("c-z"), "completed");
+        assert.equal(await worker.getJobState("s-last"), "completed");
+        assert.deepEqual(await w("retryJobs"), UNDEFINED);
+        assert.equal(await worker.getJobState("f-z"), "waiting");
+        assert.equal(await worker.getJobState("c-z"), "completed");
+        assert.equal(await worker.getJobState("s-last"), "completed");
+
+        assert.deepEqual(
+          [...declared].filter((command) => !exercised.has(command)).sort(),
+          [],
+          "every msg.cmd in lib/commands.js must be exercised here",
+        );
+        assert.deepEqual(
+          [...exercised].filter((command) => !declared.has(command)).sort(),
+          [],
+          "this test runs a command the dispatch switch no longer has",
+        );
+      } finally {
+        await Promise.all([producer.close(), worker.close()]);
       }
     },
   );
