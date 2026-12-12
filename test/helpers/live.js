@@ -4,6 +4,7 @@
 // integration-postgres-tls): one store and one Node-RED child per fixture key, a test wrapper
 // that queues bodies per child, and the flow/request helpers every suite drives it with.
 const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 
 const { catchNode, debug, httpIn } = require("./flows");
@@ -14,15 +15,33 @@ const SETUP_MS = 180000; // store and Node-RED child startup, including a Docker
 // Resolves to `promise`'s value, or throws `message` once `ms` have passed. A promise that
 // settles later is left to its owner.
 async function within(promise, ms, message) {
-  const outcome = await Promise.race([
-    promise.then((value) => ({ value })),
-    once(AbortSignal.timeout(ms), "abort").then(() => undefined),
-  ]);
-  if (!outcome) {
-    throw new Error(message);
+  const expired = Symbol("expired");
+  const controller = new AbortController();
+  try {
+    const outcome = await Promise.race([
+      promise,
+      delay(ms, expired, { signal: controller.signal }),
+    ]);
+    if (outcome === expired) {
+      throw new Error(message);
+    }
+    return outcome;
+  } finally {
+    controller.abort();
   }
-  return outcome.value;
 }
+
+// Resolves when `promise` has settled, whatever the outcome; never rejects.
+async function settled(promise) {
+  try {
+    await promise;
+  } catch {
+    // the owner of `promise` reports its failure
+  }
+}
+
+const OBSERVE_MS = 10000; // deadline for the events connection to start reading
+const OBSERVE_POLL_MS = 50;
 
 const setupMessage = `fixture setup exceeded its ${SETUP_MS} ms deadline`;
 
@@ -105,20 +124,18 @@ function createLiveSuite(startStore) {
         // (and deploy) at the same time, even after several timeouts.
         const previous = shared.busy;
         const run = (async () => {
-          await previous?.catch(() => {});
+          await previous;
           // This test already timed out while it waited: do not start it late.
           t.signal.throwIfAborted();
           return body({ store: shared.store, nr: shared.nr });
         })();
-        shared.busy = run.catch(() => {});
+        shared.busy = settled(run);
         // The body deadline starts now that the fixture is up.
-        const outcome = await Promise.race([
-          run.then(() => "done"),
-          once(AbortSignal.timeout(bodyMs), "abort").then(() => "timeout"),
-        ]);
-        if (outcome === "timeout") {
-          throw new Error(`test body exceeded its ${bodyMs} ms deadline`);
-        }
+        await within(
+          run,
+          bodyMs,
+          `test body exceeded its ${bodyMs} ms deadline`,
+        );
       },
     );
   }
@@ -155,9 +172,10 @@ async function request(nr, $, name, fields, ms = 10000) {
       (d.id === $(`${name}-out`) || d.id === $(`${name}-err`)),
     { ms },
   );
-  reply.catch(() => {}); // observed below; a failed send must not leave it unhandled
-  await nr.send($(`${name}-in`), { ...fields, topic }, ms);
-  const rec = await reply;
+  const [rec] = await Promise.all([
+    reply,
+    nr.send($(`${name}-in`), { ...fields, topic }, ms),
+  ]);
   if (rec.data.id === $(`${name}-err`)) {
     throw new Error(`${name} failed: ${rec.data.msg.error?.message}`);
   }
@@ -180,53 +198,62 @@ async function collect(nr, id, count, { ms = 10000, after } = {}) {
   return records;
 }
 
-// QueueEvents.waitUntilReady() resolves when the connection is ready, NOT when its blocking
-// stream read is live, so an event written first can be lost. Prove the subscription instead:
-// add probe jobs until the events node reports one. A probe event proves that the stream read
-// is live, so the events the test asserts on afterwards cannot be missed. `probeOptions` and
-// `event` choose a probe the test's own worker (if any) will not pick up: a delayed job emits
-// "delayed" and stays out of every worker's way.
-// `names` renames the nodes: the bullmq cmd node that adds the probes (through(), default
-// "cmd"), the bullmq events node ("events") and its debug node ("events-out").
+// QueueEvents.waitUntilReady() resolves when the connection is ready, NOT when its first
+// stream read has reached the server, and the read starts from "now", so an event written first
+// is lost. Wait for the server to show the read is live (`observer`, see
+// test/helpers/stores.js, for the events node's `queue`), then add one probe and wait for the
+// events node to report it: the probe proves the whole path, so the events the test asserts on
+// afterwards cannot be missed. `probeOptions` and `event` choose a probe the test's own worker
+// (if any) will not pick up: a delayed job emits "delayed" and stays out of every worker's way.
+// `names` renames the nodes: the bullmq cmd node that adds the probe (through(), default "cmd"),
+// the bullmq events node ("events") and its debug node ("events-out").
 async function proveEventsLive(
   $,
   nr,
   probeOptions,
   event,
-  { cmd = "cmd", events = "events", out = "events-out" } = {},
+  { observer, queue, cmd = "cmd", events = "events", out = "events-out" },
 ) {
-  await nr.waitFor(
-    "status",
-    (s, rec) => rec.id === $(events) && s.text === "connected",
-  );
-  for (let attempt = 1; attempt <= 20; attempt += 1) {
-    // Armed before the probe is added, with a cursor taken first: only an event after this
-    // probe counts, and the add's own round trip is inside the window.
-    const jobId = `probe-${attempt}`;
-    const reported = nr.waitFor(
+  try {
+    await nr.waitFor(
+      "status",
+      (s, rec) => rec.id === $(events) && s.text === "connected",
+    );
+    const deadline = AbortSignal.timeout(OBSERVE_MS);
+    while (!(await observer.isLive(queue))) {
+      deadline.throwIfAborted();
+      // allow-timer: the protocol has no event for "the blocking read reached the server", so
+      // poll the server's own view of it every OBSERVE_POLL_MS, up to the deadline above
+      await delay(OBSERVE_POLL_MS, undefined, { signal: deadline });
+    }
+  } catch (err) {
+    if (err.name === "AbortError" || err.name === "TimeoutError") {
+      throw new Error(
+        `the events connection for ${queue} never started reading`,
+      );
+    }
+    throw err;
+  } finally {
+    await observer.close();
+  }
+  // Armed before the probe is added, with a cursor taken first: only an event after this
+  // probe counts, and the add's own round trip is inside the window.
+  const jobId = "probe";
+  await Promise.all([
+    nr.waitFor(
       "debug",
       (d) =>
         d.id === $(out) &&
         d.msg.topic === event &&
         String(d.msg.payload.jobId) === jobId,
-      { ms: 2000, after: nr.mark() },
-    );
-    reported.catch(() => {}); // observed below; a failed add must not leave it unhandled
-    await request(nr, $, cmd, {
+      { ms: 10000, after: nr.mark() },
+    ),
+    request(nr, $, cmd, {
       cmd: "add",
       payload: "events probe",
       jobopts: { jobId, ...probeOptions },
-    });
-    try {
-      await reported;
-      return;
-    } catch (err) {
-      if (!err.message.startsWith("timed out")) {
-        throw err;
-      }
-    }
-  }
-  throw new Error("bullmq events never reported a probe job");
+    }),
+  ]);
 }
 
 // Closes a startup window on both record streams. Status and debug records arrive over /comms,
@@ -243,10 +270,10 @@ async function logFence(nr, id, ms = 10000) {
     (d) => d.id === `${id}-debug` && d.msg?.payload === token,
     { ms },
   );
-  const both = Promise.all([onLog, onComms]);
-  both.catch(() => {}); // observed below; a failed send must not leave it unhandled
-  await nr.send(id, { payload: token }, ms);
-  const [log, comms] = await both;
+  const [[log, comms]] = await Promise.all([
+    Promise.all([onLog, onComms]),
+    nr.send(id, { payload: token }, ms),
+  ]);
   return Math.max(log.seq, comms.seq);
 }
 

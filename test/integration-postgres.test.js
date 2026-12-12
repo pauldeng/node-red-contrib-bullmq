@@ -122,20 +122,16 @@ liveTest(
     );
 
     // Armed before the add, with its own deadline from the add.
-    const completed = nr.waitFor("debug", (d) => d.id === $("job-out"), {
-      ms: 10000,
-    });
-    completed.catch(() => {});
-    const added = await request(nr, $, "cmd", {
-      cmd: "add",
-      payload: "postgres manual ack payload",
-      jobopts: { removeOnComplete: true },
-    });
+    const [completed, added] = await Promise.all([
+      nr.waitFor("debug", (d) => d.id === $("job-out"), { ms: 10000 }),
+      request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "postgres manual ack payload",
+        jobopts: { removeOnComplete: true },
+      }),
+    ]);
     assert.equal(added.payload.name, "default");
-    assert.equal(
-      (await completed).data.msg.payload,
-      "postgres manual ack payload",
-    );
+    assert.equal(completed.data.msg.payload, "postgres manual ack payload");
 
     // Cheapest possible proof that migrate ran and the schema option is honoured: BullMQ's
     // migrator only issues `CREATE SCHEMA IF NOT EXISTS` for the namespace it was told to
@@ -343,17 +339,16 @@ liveTest(
         manualAckNodes($, $("queue")),
       ),
     );
-    const completed = nr.waitFor("debug", (d) => d.id === $("job-out"), {
-      ms: 10000,
-    });
-    completed.catch(() => {});
-    // No removeOnComplete: the row must still be there to query after completion.
-    const added = await request(nr, $, "cmd", {
-      cmd: "add",
-      payload: "custom schema payload",
-    });
+    const [completed, added] = await Promise.all([
+      nr.waitFor("debug", (d) => d.id === $("job-out"), { ms: 10000 }),
+      // No removeOnComplete: the row must still be there to query after completion.
+      request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "custom schema payload",
+      }),
+    ]);
     const jobId = added.payload.id;
-    assert.equal((await completed).data.msg.payload, "custom schema payload");
+    assert.equal(completed.data.msg.payload, "custom schema payload");
 
     // Closing every node drains the worker, so the job row has reached "completed".
     await nr.deploy(flow());
@@ -523,20 +518,20 @@ test(
         "the database is healthy and reachable, so the backend must settle connected",
       );
 
-      // Both waits are armed together, before the input, and joined so that a timeout of
-      // either one is observed rather than left unhandled.
-      const delivered = Promise.all([
+      // Both waits are listed before the input, which is emitted last, so both are armed
+      // when it runs and a timeout of either one is observed.
+      const [[addMsg], [inFlightMsg]] = await Promise.all([
         once(cmd, "sent", { signal: AbortSignal.timeout(10000) }),
         once(runNode, "sent", { signal: AbortSignal.timeout(10000) }),
+        (async () => {
+          cmd.emit(
+            "input",
+            { cmd: "add", payload: "mid-job payload" },
+            (msg) => cmd.emit("sent", msg),
+            () => {},
+          );
+        })(),
       ]);
-      delivered.catch(() => {}); // awaited below; a synchronous throw must not leave it dangling
-      cmd.emit(
-        "input",
-        { cmd: "add", payload: "mid-job payload" },
-        (msg) => cmd.emit("sent", msg),
-        () => {},
-      );
-      const [[addMsg], [inFlightMsg]] = await delivered;
       const jobId = addMsg.payload.id;
       assert.equal(inFlightMsg.bull.jobId, jobId);
       const ackId = inFlightMsg.bull.ackId;
@@ -547,7 +542,7 @@ test(
       const PROCESSOR_DELAY_MS = 3000;
       let ackAccepted = false;
       async function completeAfterDelay() {
-        await sleep(PROCESSOR_DELAY_MS);
+        await sleep(PROCESSOR_DELAY_MS); // allow-timer: simulated job work (the processor blocked on its acknowledgement), not a wait
         const finished = once(jobNode, "finished");
         jobNode.emit(
           "input",
@@ -559,9 +554,6 @@ test(
         assert.equal(err, undefined, "the acknowledgement must be accepted");
         ackAccepted = true;
       }
-      const completion = completeAfterDelay();
-      completion.catch(() => {}); // observed below
-
       // BullMQ emits "completed" after moveToCompleted resolves, so this listener proves the
       // job reached its final state before close returned.
       let completedFired = false;
@@ -569,25 +561,31 @@ test(
         completedFired ||= job.id === jobId;
       });
 
-      const releaseStarted = Date.now();
-      await server.releaseResource(runNode.worker);
-      // Measured the moment release returns, not after the acknowledgement settles.
-      const releaseElapsedMs = Date.now() - releaseStarted;
-      assert.ok(
-        ackAccepted,
-        "close must have waited for the acknowledgement, not returned before it",
-      );
-      assert.ok(
-        completedFired,
-        "the worker must have completed the job before close returned",
-      );
+      async function release() {
+        const releaseStarted = Date.now();
+        await server.releaseResource(runNode.worker);
+        // Measured the moment release returns, not after the acknowledgement settles.
+        const elapsedMs = Date.now() - releaseStarted;
+        assert.ok(
+          ackAccepted,
+          "close must have waited for the acknowledgement, not returned before it",
+        );
+        assert.ok(
+          completedFired,
+          "the worker must have completed the job before close returned",
+        );
+        return elapsedMs;
+      }
+      const [, releaseElapsedMs] = await Promise.all([
+        completeAfterDelay(),
+        release(),
+      ]);
       const finalJob = await server.getQueue().getJob(jobId);
       assert.equal(
         await finalJob.getState(),
         "completed",
         "the job must complete normally, not be abandoned to the stalled checker",
       );
-      await completion;
 
       assert.ok(
         releaseElapsedMs > 1500,

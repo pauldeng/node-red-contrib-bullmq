@@ -145,7 +145,7 @@ test("bullmq-queue-server close settles promptly when Redis is unreachable", asy
         resource.on("connect", countAttempt);
       }
     }
-    await delay(2200);
+    await delay(2200); // allow-timer: proves a negative, that no reconnect fires in a window longer than the 2000 ms retry cap
     assert.equal(
       attemptsAfterClose,
       0,
@@ -314,7 +314,7 @@ test("runtime partial closes release raw Redis connections", async () => {
         attemptsAfterClose += 1;
       });
     }
-    await delay(2200);
+    await delay(2200); // allow-timer: proves a negative, that no reconnect fires in a window longer than the 2000 ms retry cap
     assert.equal(attemptsAfterClose, 0);
   } finally {
     for (const runtimeNode of runtimeNodes) {
@@ -330,14 +330,25 @@ test("config close starts independent resource pairs concurrently", async () => 
   registerBullMQNodes(RED);
   const server = buildServerNode(RED);
   const started = [];
-  const ownerGate = new EventEmitter();
-  const connectionGate = new EventEmitter();
-  const resource = (name, gate) => ({
+  const progress = new EventEmitter();
+  // A gate remembers its release, so a close() that starts after it still passes.
+  const gate = () => Promise.withResolvers();
+  const ownerGate = gate();
+  const connectionGate = gate();
+  const resource = (name, { promise }) => ({
     async close() {
       started.push(name);
-      await once(gate, "release");
+      progress.emit("started");
+      await promise;
     },
   });
+  // Resolves once `count` resources have started closing, the event each close() emits.
+  async function untilStarted(count) {
+    const signal = AbortSignal.timeout(5000);
+    while (started.length < count) {
+      await once(progress, "started", { signal });
+    }
+  }
   server.resources = new Map([
     [resource("owner-a", ownerGate), resource("connection-a", connectionGate)],
     [resource("owner-b", ownerGate), resource("connection-b", connectionGate)],
@@ -345,24 +356,21 @@ test("config close starts independent resource pairs concurrently", async () => 
 
   const closing = invokeClose(server);
   try {
-    await delay(0);
+    await untilStarted(2);
     assert.deepEqual(started.slice().sort(), ["owner-a", "owner-b"]);
-    ownerGate.emit("release");
-    await delay(0);
+    ownerGate.resolve();
+    await untilStarted(4);
     assert.deepEqual(started.slice().sort(), [
       "connection-a",
       "connection-b",
       "owner-a",
       "owner-b",
     ]);
-    connectionGate.emit("release");
+    connectionGate.resolve();
     await closing;
   } finally {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      ownerGate.emit("release");
-      connectionGate.emit("release");
-      await delay(0);
-    }
+    ownerGate.resolve();
+    connectionGate.resolve();
     await closing;
   }
 });
@@ -531,7 +539,7 @@ test("config close lets a healthy connection finish a slow graceful close", asyn
   const owner = {
     async close() {
       // Comfortably past CLOSE_GRACE_MS, so the fast cap would cut it off.
-      await delay(1400);
+      await delay(1400); // allow-timer: simulated slow graceful close, the owner's own work, not a wait
       events.push("closed");
     },
     async disconnect() {
@@ -574,7 +582,7 @@ test("config close awaits a PostgreSQL owner with no raw force-disconnect handle
   const owner = {
     async close() {
       // Comfortably past CLOSE_GRACE_MS, so the fast cap would cut it off.
-      await delay(1400);
+      await delay(1400); // allow-timer: simulated slow graceful close, the owner's own work, not a wait
       events.push("closed");
     },
     getBackend() {

@@ -13,13 +13,12 @@ const {
   UnsupportedPostgresVersionError,
 } = require("bullmq");
 
-// A Node-RED node signals completion through the `done` callback it is handed,
-// not through an event or a promise, so this is the one place a Promise is
-// constructed by hand -- every call site below reads as a plain await.
+// A Node-RED node signals completion through the `done` callback it is handed, not through
+// an event or a promise: a resolver hands it one -- every call site below reads as a plain await.
 function emitInput(node, msg, send = () => {}) {
-  return new Promise((resolve) => {
-    node.emit("input", msg, send, resolve);
-  });
+  const { promise, resolve } = Promise.withResolvers();
+  node.emit("input", msg, send, resolve);
+  return promise;
 }
 
 async function emitInputOk(node, msg, send) {
@@ -512,13 +511,9 @@ test("bullmq cmd stops reading the shared status on close", async () => {
 
 test("bullmq events shows connecting before the connection is ready", async () => {
   const statuses = [];
-  let released = false;
+  const released = Promise.withResolvers();
   const queueEvents = new EventEmitter();
-  queueEvents.waitUntilReady = async function waitUntilReady() {
-    while (!released) {
-      await tick();
-    }
-  };
+  queueEvents.waitUntilReady = () => released.promise;
   queueEvents.close = async function close() {};
   const queueConfig = {
     config: { queueName: "eventcasts" },
@@ -551,7 +546,7 @@ test("bullmq events shows connecting before the connection is ready", async () =
     text: "connecting",
   });
 
-  released = true;
+  released.resolve();
   await tick();
   await tick();
 

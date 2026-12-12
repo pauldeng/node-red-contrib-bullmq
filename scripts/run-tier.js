@@ -8,6 +8,7 @@
 // Testing hook: TIER_NO_COVERAGE=<stage,...> runs those stages without coverage, to prove the
 // contributor check fails.
 const { spawn } = require("node:child_process");
+const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -28,20 +29,20 @@ const OPT_IN_OFF = {
   BULLMQ_EXTERNAL_BACKEND: "",
 };
 
-function run(command, args, env = {}) {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      cwd: ROOT,
-      env: { ...process.env, ...env },
-      stdio: "inherit",
-    });
-    child.on("error", (err) => {
-      console.error(err.message);
-      resolve(1);
-    });
-    // A stage killed by a signal has no exit code: report the signal.
-    child.on("close", (code, signal) => resolve(code ?? `signal ${signal}`));
+async function run(command, args, env = {}) {
+  const child = spawn(command, args, {
+    cwd: ROOT,
+    env: { ...process.env, ...env },
+    stdio: "inherit",
   });
+  try {
+    // "error" (spawn failure) rejects; a stage killed by a signal has no exit code: report it.
+    const [code, signal] = await once(child, "close");
+    return code ?? `signal ${signal}`;
+  } catch (err) {
+    console.error(err.message);
+    return 1;
+  }
 }
 
 async function main() {
@@ -197,10 +198,12 @@ async function runTier(work) {
   );
   const status = new Map();
   for (const tap of tapFiles) {
-    const text = (await fs.readFile(tap, "utf8").catch(() => "")).replace(
-      /\r/g,
-      "",
-    );
+    let text = "";
+    try {
+      text = (await fs.readFile(tap, "utf8")).replace(/\r/g, "");
+    } catch {
+      // a stage that wrote no TAP file contributes no cases
+    }
     // Indented lines are subtests. The manifest names leaf tests, so they count too.
     for (const m of text.matchAll(
       /^\s*(not )?ok \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/gm,
@@ -255,7 +258,11 @@ async function runTier(work) {
   process.exitCode = problems.length === 0 ? 0 : 1;
 }
 
-main().catch((err) => {
-  console.error(err.stack || err);
-  process.exitCode = 1;
-});
+(async () => {
+  try {
+    await main();
+  } catch (err) {
+    console.error(err.stack || err);
+    process.exitCode = 1;
+  }
+})();

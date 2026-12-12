@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -152,4 +153,21 @@ test("tests never pass a live BullMQ object to an equality assert", () => {
       `test/${name} asserts on a live BullMQ object`,
     );
   }
+});
+
+// The skill's checker gates the whole tree: no promise chains or constructions, no sleeps.
+test("the async-style checker reports no violations", () => {
+  const run = () =>
+    execFileSync(
+      process.execPath,
+      [
+        "scripts/check-async-style.mjs",
+        "bull-queue.js",
+        "lib",
+        "test",
+        "scripts",
+      ],
+      { cwd: repoRoot, encoding: "utf8", stdio: "pipe" },
+    );
+  assert.doesNotThrow(run);
 });

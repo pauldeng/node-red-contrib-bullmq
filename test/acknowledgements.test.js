@@ -156,7 +156,7 @@ test("an ack timeout of 0 never settles on its own", async () => {
     settled = true;
   })();
 
-  await sleep(30);
+  await sleep(30); // allow-timer: proves a negative, that a 0 timeout never settles within a window
   assert.equal(settled, false, "a 0 timeout must wait indefinitely");
   assert.equal(registry.entries.size, 1);
 
@@ -346,14 +346,14 @@ function setupCancelHarness() {
   // do not (complete, cancelJob) settle inside it.
   function dispatch(msg) {
     const outputs = [];
-    return new Promise((resolve) => {
-      jobNode.emit(
-        "input",
-        msg,
-        (m) => outputs.push(m),
-        (doneErr) => resolve({ outputs, doneErr, doneCalled: true }),
-      );
-    });
+    const { promise, resolve } = Promise.withResolvers();
+    jobNode.emit(
+      "input",
+      msg,
+      (m) => outputs.push(m),
+      (doneErr) => resolve({ outputs, doneErr, doneCalled: true }),
+    );
+    return promise;
   }
 
   return { processor, worker, runJob, dispatch };

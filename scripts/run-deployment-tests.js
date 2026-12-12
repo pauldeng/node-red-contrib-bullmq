@@ -4,6 +4,7 @@
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const ROOT = path.resolve(__dirname, "..");
 const AUTH_USERNAME = "node_red";
@@ -45,12 +46,6 @@ function writeResults() {
       JSON.stringify(passed),
     );
   }
-}
-
-function sleepMs(ms) {
-  const buffer = new SharedArrayBuffer(4);
-  const view = new Int32Array(buffer);
-  Atomics.wait(view, 0, 0, ms);
 }
 
 function run(command, args, options = {}) {
@@ -116,7 +111,10 @@ function redisAuthArgs() {
   return ["--user", AUTH_USERNAME, "-a", AUTH_PASSWORD, "--no-auth-warning"];
 }
 
-function waitUntil(label, check, timeoutMs) {
+// Polls a server-side readiness check (cluster convergence, sentinel master discovery and the
+// PostgreSQL entrypoint restart announce themselves through no event a script can subscribe to)
+// until it passes or `timeoutMs` ends.
+async function waitUntil(label, check, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let lastOutput = "";
 
@@ -126,14 +124,14 @@ function waitUntil(label, check, timeoutMs) {
     if (result.status === 0 && result.ready) {
       return;
     }
-    sleepMs(500);
+    await delay(200); // allow-timer: poll a server-side readiness check every 200 ms (the upper end of the 25–200 ms range), with the deadline above
   }
 
   throw new Error(`Timed out waiting for ${label}: ${lastOutput}`);
 }
 
-function waitForSingleNoAuth() {
-  waitUntil(
+async function waitForSingleNoAuth() {
+  await waitUntil(
     "single-noauth Redis",
     () => {
       const result = dockerCapture(
@@ -152,8 +150,8 @@ function waitForSingleNoAuth() {
   );
 }
 
-function waitForSingleAuth() {
-  waitUntil(
+async function waitForSingleAuth() {
+  await waitUntil(
     "single-auth Redis",
     () => {
       const result = dockerCapture(
@@ -173,8 +171,8 @@ function waitForSingleAuth() {
   );
 }
 
-function waitForSingleTls() {
-  waitUntil(
+async function waitForSingleTls() {
+  await waitUntil(
     "single-tls Redis",
     () => {
       const result = dockerCapture(
@@ -197,8 +195,8 @@ function waitForSingleTls() {
   );
 }
 
-function waitForClusterAuth() {
-  waitUntil(
+async function waitForClusterAuth() {
+  await waitUntil(
     "cluster-auth Redis Cluster",
     () => {
       const result = dockerCapture(
@@ -221,8 +219,8 @@ function waitForClusterAuth() {
   );
 }
 
-function waitForClusterTls() {
-  waitUntil(
+async function waitForClusterTls() {
+  await waitUntil(
     "cluster-tls Redis Cluster",
     () => {
       const result = dockerCapture(
@@ -246,8 +244,8 @@ function waitForClusterTls() {
   );
 }
 
-function waitForSentinelAuth() {
-  waitUntil(
+async function waitForSentinelAuth() {
+  await waitUntil(
     "sentinel-auth Redis Sentinel",
     () => {
       const result = dockerCapture(
@@ -272,8 +270,8 @@ function waitForSentinelAuth() {
   );
 }
 
-function waitForSentinelTls() {
-  waitUntil(
+async function waitForSentinelTls() {
+  await waitUntil(
     "sentinel-tls Redis Sentinel",
     () => {
       const result = dockerCapture(
@@ -321,7 +319,7 @@ function deploymentEnv(name, overrides = {}) {
   };
 }
 
-function runDeployment(deployment) {
+async function runDeployment(deployment) {
   console.log(`\n==> ${deployment.name}: starting Docker deployment`);
   docker(composeArgs(deployment.name, ["down", "-v", "--remove-orphans"]), {
     allowFailure: true,
@@ -335,7 +333,7 @@ function runDeployment(deployment) {
         ...(deployment.build ? ["--build"] : []),
       ]),
     );
-    deployment.wait();
+    await deployment.wait();
     console.log(`==> ${deployment.name}: running Node-RED BullMQ tests`);
     runExternalIntegration(deployment.env);
     passed[deployment.name] = "pass";
@@ -354,9 +352,9 @@ function runDeployment(deployment) {
 // the unix socket (which is up during initdb) and requiring two consecutive
 // successes straddles the restart. Same rule as
 // test/helpers/stores.js's waitForPostgresReady, for the same reason.
-function waitForPostgres(name) {
+async function waitForPostgres(name) {
   let consecutive = 0;
-  waitUntil(
+  await waitUntil(
     `${name} PostgreSQL`,
     () => {
       const result = dockerCapture(
@@ -411,7 +409,7 @@ function memoryDbEnv() {
   });
 }
 
-function main() {
+async function main() {
   dockerCommand = resolveDockerCommand();
 
   const deployments = [
@@ -519,7 +517,7 @@ function main() {
   ];
 
   for (const deployment of deployments) {
-    runDeployment(deployment);
+    await runDeployment(deployment);
   }
 
   const memorydb = memoryDbEnv();
@@ -532,10 +530,12 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(err.stack || err.message || err);
-  process.exitCode = 1;
-}
-writeResults();
+(async () => {
+  try {
+    await main();
+  } catch (err) {
+    console.error(err.stack || err.message || err);
+    process.exitCode = 1;
+  }
+  writeResults();
+})();

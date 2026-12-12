@@ -5,8 +5,9 @@
 // backend-neutral, and anything that cannot be must say which backend it needs
 // rather than quietly skipping.
 
-const { execFile, execFileSync } = require("node:child_process");
-const { setTimeout: sleep } = require("node:timers/promises");
+const { execFile, execFileSync, spawn } = require("node:child_process");
+const { once } = require("node:events");
+const readline = require("node:readline");
 const { promisify } = require("node:util");
 
 const { Queue, createPostgresBackend } = require("bullmq");
@@ -47,31 +48,42 @@ function dockerAvailable() {
 
 // --- Redis ------------------------------------------------------------------
 
-async function waitForRedis(port) {
-  const deadline = Date.now() + 10000;
-  let lastError;
-
-  while (Date.now() < deadline) {
-    const client = new Redis({
-      host: "127.0.0.1",
-      port,
-      connectTimeout: 200,
-      maxRetriesPerRequest: 1,
-      retryStrategy: null,
-    });
-    client.on("error", () => {});
-    try {
-      await client.ping();
-      client.disconnect();
-      return;
-    } catch (err) {
-      lastError = err;
-      client.disconnect();
-      await sleep(50);
+// Resolves when a line of the container's log (stdout and stderr, from the start) satisfies
+// `isReady`: the server announces its own readiness, so nothing polls. Rejects when the
+// container's log ends first, or after `timeoutMs`.
+async function waitForLog(name, isReady, what, timeoutMs = 30000) {
+  const child = spawn(
+    "sh",
+    ["-c", 'exec docker logs --follow "$1" 2>&1', "sh", name],
+    {
+      stdio: ["ignore", "pipe", "ignore"],
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
+  child.on("error", () => {}); // the deadline aborts the child; the log then ends
+  const lines = readline.createInterface({ input: child.stdout });
+  try {
+    for await (const line of lines) {
+      if (isReady(line)) {
+        return;
+      }
     }
+  } finally {
+    lines.close();
+    child.kill();
   }
+  throw new Error(
+    `${what} was not ready within ${timeoutMs} ms (see docker logs ${name})`,
+  );
+}
 
-  throw new Error(`Timed out waiting for Redis: ${lastError.message}`);
+// Redis prints this once the listener is up.
+function waitForRedis(name) {
+  return waitForLog(
+    name,
+    (line) => line.includes("Ready to accept connections"),
+    "Redis",
+  );
 }
 
 async function startRedisContainer(requestedPort) {
@@ -130,7 +142,7 @@ async function startRedisContainer(requestedPort) {
       }
       port = Number(match[1]);
     }
-    await waitForRedis(port);
+    await waitForRedis(name);
     return { port, stop };
   } catch (err) {
     await stop();
@@ -154,59 +166,25 @@ function postgresClient(postgres) {
   });
 }
 
-async function pgIsReadyOnce(name, user, database) {
-  try {
-    await execFileAsync(
-      "docker",
-      [
-        "exec",
-        name,
-        "pg_isready",
-        "-h",
-        "127.0.0.1",
-        "-p",
-        "5432",
-        "-U",
-        user,
-        "-d",
-        database,
-        "-t",
-        "2",
-      ],
-      { timeout: 5000 },
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// READINESS TRAP: the official image's entrypoint starts the server DURING
-// initdb, then restarts it. A probe that succeeds in that window is a false
-// ready, and the restart drops the connection moments later. Probing over TCP
-// and requiring two consecutive successes straddles the restart.
-async function waitForPostgresReady(
-  name,
-  port,
-  user,
-  database,
-  timeoutMs = 30000,
-) {
-  const deadline = Date.now() + timeoutMs;
-  let consecutive = 0;
-  while (Date.now() < deadline) {
-    if (await pgIsReadyOnce(name, user, database)) {
-      consecutive += 1;
-      if (consecutive >= 2) {
-        return;
+// READINESS TRAP: the official image's entrypoint starts a temporary server DURING initdb
+// (it logs "database system is ready to accept connections" too, but listens on the unix socket
+// only), stops it, then starts the real one. Count only the ready line that follows
+// "PostgreSQL init process complete".
+function waitForPostgresReady(name, timeoutMs = 30000) {
+  let initialized = false;
+  return waitForLog(
+    name,
+    (line) => {
+      if (line.includes("PostgreSQL init process complete")) {
+        initialized = true;
       }
-    } else {
-      consecutive = 0;
-    }
-    await sleep(300);
-  }
-  throw new Error(
-    `Timed out waiting for PostgreSQL to become ready on port ${port}`,
+      return (
+        initialized &&
+        line.includes("database system is ready to accept connections")
+      );
+    },
+    "PostgreSQL",
+    timeoutMs,
   );
 }
 
@@ -285,13 +263,129 @@ async function startPostgres() {
   }
 
   try {
-    await waitForPostgresReady(name, port, user, database);
+    await waitForPostgresReady(name);
   } catch (err) {
     await stop();
     throw err;
   }
 
   return { port, user, password, database, stop };
+}
+
+// --- Events subscription observers --------------------------------------------
+// QueueEvents reads the stream from "$" (Redis) or from the newest event id at its first read
+// (PostgreSQL), and becomes ready before that read has started, so an event written in between
+// is lost. Each observer reports, from the server's side, that the read is live for one queue:
+// `isLive(queue)` is true once the consumer is blocked in XREAD (Redis: CLIENT LIST, the
+// connection named "<prefix>:<base64 queue>:qe" has cmd=xread and the blocked flag), or has
+// subscribed with LISTEN after resolving its cursor (PostgreSQL: pg_stat_activity, the
+// connection whose application_name is "<queue>:qe" last ran LISTEN bullmq_events).
+// `client` is an ioredis Redis or Cluster connection, or a connected pg Client; close() ends it.
+//
+// Why the criterion differs on a Redis Cluster. QueueEvents names its connection with
+// CLIENT SETNAME, and on a Cluster client that command goes to ONE node picked at random, while
+// the blocking XREAD goes to the master that owns the slot of the events stream key
+// (`<prefix>:<queue>:events`) over that node's own, unnamed connection. So a name check is right
+// where there is one connection (single, Sentinel: SETNAME and XREAD share it; PostgreSQL: one
+// LISTEN connection that carries the name) and wrong on a cluster, where it passes only when
+// SETNAME happened to land on the slot owner. On a cluster the observer therefore looks, on the
+// slot owner only, for any connection blocked in XREAD. That is exact enough because the
+// deployment test gives each Node-RED child a fresh Docker topology and deploys ONE events node
+// (workers block in BZPOPMIN, not XREAD, and the key's hash tag puts every queue of the
+// prefix on that one master, so a second QueueEvents would be a second blocked XREAD there).
+// Pass `prefix` (the cluster's hash-tagged key prefix) to select this mode.
+
+async function slotOwner(client, key) {
+  const masters = client.nodes("master");
+  if (masters.length === 0) {
+    throw new Error("the observer's Cluster client knows no master node");
+  }
+  const slot = await masters[0].cluster("KEYSLOT", key);
+  const ranges = await masters[0].cluster("SLOTS"); // [[from, to, [ip, port, id, ...], ...replicas]]
+  const range = ranges.find(([from, to]) => from <= slot && slot <= to);
+  if (!range) {
+    throw new Error(`no node of the cluster serves slot ${slot} (${key})`);
+  }
+  const owner = range[2][2];
+  const ids = await Promise.all(masters.map((node) => node.cluster("MYID")));
+  if (!ids.includes(owner)) {
+    throw new Error(
+      `slot ${slot} (${key}) is owned by node ${owner}, which is not among the observer's known masters (${ids.join(", ")})`,
+    );
+  }
+  return masters[ids.indexOf(owner)];
+}
+
+// A bounded retry: an observer whose store stopped must fail, not reconnect forever.
+const BOUNDED_RETRY = (times) => (times > 20 ? null : 250);
+
+// Waits (up to 10 s) for an ioredis Redis or Cluster connection to be ready, then returns its
+// observer; a connection that cannot become ready is disconnected and its error thrown. The
+// error listener keeps a later failure of a stopped store from crashing the runner.
+async function readyRedisObserver(client, options) {
+  try {
+    await once(client, "ready", { signal: AbortSignal.timeout(10000) });
+  } catch (err) {
+    client.disconnect();
+    throw err;
+  }
+  client.on("error", () => {});
+  return redisEventsObserver(client, options);
+}
+
+function redisEventsObserver(client, { prefix = "{bull}" } = {}) {
+  const isCluster = Boolean(client.nodes);
+  const blockedXread = (line, name) => {
+    const field = (key) => line.match(new RegExp(`(?:^| )${key}=(\\S*)`))?.[1];
+    return (
+      (name === undefined || field("name")?.endsWith(name)) &&
+      field("cmd") === "xread" &&
+      field("flags")?.includes("b")
+    );
+  };
+  return {
+    async isLive(queue) {
+      let node = client;
+      let name = `:${Buffer.from(queue).toString("base64")}:qe`;
+      if (isCluster) {
+        node = await slotOwner(client, `${prefix}:${queue}:events`);
+        name = undefined;
+      }
+      const list = await node.client("LIST");
+      return list.split("\n").some((line) => blockedXread(line, name));
+    },
+    async close() {
+      client.disconnect();
+    },
+  };
+}
+
+// `client` is a pg Client that is not yet connected: it is connected here, with an error
+// listener that keeps a stopped store from crashing the runner.
+async function connectedPostgresObserver(client) {
+  client.on("error", () => {});
+  try {
+    await client.connect();
+  } catch (err) {
+    await client.end();
+    throw err;
+  }
+  return postgresEventsObserver(client);
+}
+
+function postgresEventsObserver(client) {
+  return {
+    async isLive(queue) {
+      const { rowCount } = await client.query(
+        "SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND query LIKE '%LISTEN bullmq_events%'",
+        [`${queue}:qe`],
+      );
+      return rowCount > 0;
+    },
+    async close() {
+      await client.end();
+    },
+  };
 }
 
 // --- Adapters ---------------------------------------------------------------
@@ -317,6 +411,16 @@ const REDIS_ADAPTER = {
   },
   credentials() {
     return {};
+  },
+  async eventsObserver(store) {
+    return readyRedisObserver(
+      new Redis({
+        host: "127.0.0.1",
+        port: store.port,
+        maxRetriesPerRequest: 1,
+        retryStrategy: BOUNDED_RETRY,
+      }),
+    );
   },
   inspectorQueue(name, store) {
     return new Queue(name, {
@@ -365,6 +469,9 @@ const POSTGRES_ADAPTER = {
     // travels in the flow itself.
     return { queue: { password: store.password } };
   },
+  async eventsObserver(store) {
+    return connectedPostgresObserver(postgresClient(store));
+  },
   inspectorQueue(name, store) {
     return new Queue(
       name,
@@ -397,6 +504,9 @@ module.exports = {
   REDIS_ADAPTER,
   dockerAvailable,
   postgresClient,
+  BOUNDED_RETRY,
+  connectedPostgresObserver,
+  readyRedisObserver,
   startPostgres,
   waitForPostgresReady,
   waitForRedis,

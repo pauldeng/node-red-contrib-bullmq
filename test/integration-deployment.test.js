@@ -19,6 +19,16 @@ const {
   through,
 } = require("./helpers/live");
 const { startNodeRed } = require("./helpers/node-red");
+const {
+  BOUNDED_RETRY,
+  connectedPostgresObserver,
+  readyRedisObserver,
+} = require("./helpers/stores");
+const {
+  buildRedisDescriptor,
+  createRedisConnection,
+  normalizeQueueConfig,
+} = require("../lib/connections");
 
 const enabled = process.env.BULLMQ_EXTERNAL_BACKEND === "1";
 
@@ -83,6 +93,40 @@ function externalCredentials() {
     password: process.env.BULLMQ_PASSWORD || "",
     sentinelPassword: process.env.BULLMQ_SENTINEL_PASSWORD || "",
   };
+}
+
+// An observer (test/helpers/stores.js) connected to the deployment under test with the same
+// settings the config node uses, to see from the server's side that an events read is live.
+// The connection is built by the package's own normalization. For Redis, its descriptor gives
+// hostname lookup, TLS, Sentinel discovery through BULLMQ_SENTINELS and the cluster's default
+// "{bull}" prefix, with retries bounded so a stopped store cannot keep it reconnecting.
+async function externalEventsObserver() {
+  const config = normalizeQueueConfig(
+    externalQueueNode("observer"),
+    externalCredentials(),
+  );
+  if (config.backend === "postgres") {
+    // The config node's own connection settings (TLS server name, connect timeout), minus the
+    // BullMQ-only fields that pg.Client does not take.
+    const { Client } = require("pg");
+    const { schema, max, migrate, ...connection } = config.postgres;
+    return connectedPostgresObserver(new Client(connection));
+  }
+  const { kind, startupNodes, options } = buildRedisDescriptor(
+    config,
+    "producer",
+  );
+  if (kind === "cluster") {
+    options.clusterRetryStrategy = BOUNDED_RETRY;
+    options.redisOptions.retryStrategy = BOUNDED_RETRY;
+  } else {
+    options.retryStrategy = BOUNDED_RETRY;
+    options.sentinelRetryStrategy = BOUNDED_RETRY;
+  }
+  return readyRedisObserver(
+    createRedisConnection({ kind, startupNodes, options }, require("ioredis")),
+    { prefix: config.prefix },
+  );
 }
 
 // The next recorded OpenTelemetry span or metric point after cursor `after` that `match` accepts.
@@ -191,6 +235,8 @@ test(
       // events node's stream read is live. Prove that first, with a delayed probe job that
       // the cancel worker never picks up.
       await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: await externalEventsObserver(),
+        queue: `${name}-cancel`,
         cmd: "cancel-cmd",
       });
 
@@ -230,15 +276,15 @@ test(
           beforeAdd,
         ),
       ];
-      const armed = Promise.all([ran, ...telemetry]);
-      armed.catch(() => {}); // observed below; a failed add must not leave it unhandled
-      const added = await request(nr, $, "cmd", {
-        cmd: "add",
-        payload: "docker deployment payload",
-        jobopts: { removeOnComplete: true },
-      });
+      const [[output], added] = await Promise.all([
+        Promise.all([ran, ...telemetry]),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "docker deployment payload",
+          jobopts: { removeOnComplete: true },
+        }),
+      ]);
       assert.equal(added.payload.name, "default");
-      const [output] = await armed;
       assert.equal(output.data.msg.payload, "docker deployment payload");
 
       const scheduled = await request(nr, $, "cmd", {
@@ -284,65 +330,63 @@ test(
           { ms: 20000, after },
         );
       const beforeRetry = nr.mark();
-      const retryCancellations = collect(nr, $("cancel-one-out"), 2, {
-        ms: 20000,
-        after: beforeRetry,
-      });
-      const retryFailed = failedJob("retry-job", beforeRetry);
-      for (const pending of [retryCancellations, retryFailed]) {
-        pending.catch(() => {});
-      }
-      await request(nr, $, "cancel-cmd", {
-        cmd: "add",
-        payload: "cancel every attempt",
-        jobopts: { jobId: "retry-job", attempts: 2, removeOnFail: false },
-      });
+      const [retryCancellations] = await Promise.all([
+        collect(nr, $("cancel-one-out"), 2, {
+          ms: 20000,
+          after: beforeRetry,
+        }),
+        failedJob("retry-job", beforeRetry),
+        request(nr, $, "cancel-cmd", {
+          cmd: "add",
+          payload: "cancel every attempt",
+          jobopts: { jobId: "retry-job", attempts: 2, removeOnFail: false },
+        }),
+      ]);
       assert.deepEqual(
-        (await retryCancellations).map((rec) => rec.data.msg.payload),
+        retryCancellations.map((rec) => rec.data.msg.payload),
         [true, true],
       );
-      await retryFailed;
 
       // cancelAllJobs aborts every active job of the worker.
       const beforeBatch = nr.mark();
-      const activeBatch = collect(nr, $("active-out"), 2, {
-        ms: 20000,
-        after: beforeBatch,
-      });
-      activeBatch.catch(() => {});
       const cancelAllOutput = nr.waitFor(
         "debug",
         (d) => d.id === $("cancel-all-out"),
         { ms: 20000, after: beforeBatch },
       );
-      cancelAllOutput.catch(() => {});
-      await request(nr, $, "cancel-cmd", {
-        cmd: "addBulk",
-        payload: [
-          {
-            name: "first",
-            data: { payload: "first" },
-            opts: { jobId: "batch-1" },
-          },
-          {
-            name: "second",
-            data: { payload: "second" },
-            opts: { jobId: "batch-2" },
-          },
-        ],
-      });
-      const [firstActive] = await activeBatch;
-      // Armed before cancelAllJobs, with its own cursor: both batch jobs must then fail.
-      const beforeCancelAll = nr.mark();
-      const batchFailed = ["batch-1", "batch-2"].map((id) =>
-        failedJob(id, beforeCancelAll),
-      );
-      for (const pending of batchFailed) {
-        pending.catch(() => {});
+      // The batch is added and both jobs go active, then cancelAllJobs is sent with its own
+      // cursor, armed first: both batch jobs must then fail.
+      async function addBatchThenCancelAll() {
+        const [[firstActive]] = await Promise.all([
+          collect(nr, $("active-out"), 2, { ms: 20000, after: beforeBatch }),
+          request(nr, $, "cancel-cmd", {
+            cmd: "addBulk",
+            payload: [
+              {
+                name: "first",
+                data: { payload: "first" },
+                opts: { jobId: "batch-1" },
+              },
+              {
+                name: "second",
+                data: { payload: "second" },
+                opts: { jobId: "batch-2" },
+              },
+            ],
+          }),
+        ]);
+        const beforeCancelAll = nr.mark();
+        await Promise.all([
+          failedJob("batch-1", beforeCancelAll),
+          failedJob("batch-2", beforeCancelAll),
+          nr.send($("cancel-all-in"), firstActive.data.msg),
+        ]);
       }
-      await nr.send($("cancel-all-in"), firstActive.data.msg);
-      assert.equal((await cancelAllOutput).data.msg.payload, true);
-      await Promise.all(batchFailed);
+      const [cancelAll] = await Promise.all([
+        cancelAllOutput,
+        addBatchThenCancelAll(),
+      ]);
+      assert.equal(cancelAll.data.msg.payload, true);
 
       // Three jobs ended failed: the retry job once, after its last attempt, and both batch
       // jobs.

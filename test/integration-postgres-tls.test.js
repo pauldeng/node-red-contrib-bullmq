@@ -173,7 +173,7 @@ async function startPostgresTls() {
   }
 
   try {
-    await waitForPostgresReady(containerName, port, user, database);
+    await waitForPostgresReady(containerName);
   } catch (err) {
     await stop();
     throw err;
@@ -233,17 +233,16 @@ liveTest(
     );
 
     // Armed before the add, with its own deadline from the add.
-    const completed = nr.waitFor("debug", (d) => d.id === $("job-out"), {
-      ms: 10000,
-    });
-    completed.catch(() => {});
-    const added = await request(nr, $, "cmd", {
-      cmd: "add",
-      payload: "postgres tls payload",
-      jobopts: { removeOnComplete: true },
-    });
+    const [completed, added] = await Promise.all([
+      nr.waitFor("debug", (d) => d.id === $("job-out"), { ms: 10000 }),
+      request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "postgres tls payload",
+        jobopts: { removeOnComplete: true },
+      }),
+    ]);
     assert.equal(added.payload.name, "default");
-    assert.equal((await completed).data.msg.payload, "postgres tls payload");
+    assert.equal(completed.data.msg.payload, "postgres tls payload");
 
     // The backend must actually be connected over TLS, not merely appear to work.
     // The latest status of the cmd node, not any earlier one, must be "connected".

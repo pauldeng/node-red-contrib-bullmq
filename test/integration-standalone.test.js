@@ -198,15 +198,15 @@ for (const adapter of ADAPTERS) {
       );
 
       // Armed before the add: the worker output has 10 s from the add, as before.
-      const ranWait = nextFrom(nr, $("run-out"), undefined, 10000);
-      ranWait.catch(() => {});
-      const added = await request(nr, $, "cmd", {
-        cmd: "add",
-        payload: "hello standalone redis",
-        jobopts: { removeOnComplete: true },
-      });
+      const [ran, added] = await Promise.all([
+        nextFrom(nr, $("run-out"), undefined, 10000),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "hello standalone redis",
+          jobopts: { removeOnComplete: true },
+        }),
+      ]);
       assert.equal(added.payload.name, "default");
-      const ran = await ranWait;
       assert.equal(ran.data.msg.payload, "hello standalone redis");
 
       const scheduled = await request(nr, $, "cmd", {
@@ -394,7 +394,10 @@ for (const adapter of ADAPTERS) {
       );
       // The deduplicated event this test asserts on is lost if it is written before the
       // blocking stream read is live. Prove that first (see proveEventsLive).
-      await proveEventsLive($, nr, {}, "waiting");
+      await proveEventsLive($, nr, {}, "waiting", {
+        observer: await adapter.eventsObserver(store),
+        queue: "eventcasts",
+      });
       const cmd = (fields) => request(nr, $, "cmd", fields);
 
       await cmd({
@@ -529,31 +532,33 @@ for (const adapter of ADAPTERS) {
         ),
       );
       // Delayed probes: the worker above never picks them up.
-      await proveEventsLive($, nr, { delay: 600000 }, "delayed");
+      await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: await adapter.eventsObserver(store),
+        queue: "cancelcasts",
+      });
 
       // Both waits start before the add and share one 10 s deadline, as before the migration.
       const start = nr.mark();
-      const outputs = collect(nr, $("job-out"), 2, { after: start });
-      outputs.catch(() => {});
-      const failedEvent = nr.waitFor(
-        "debug",
-        (d) =>
-          d.id === $("events-out") &&
-          d.msg.topic === "failed" &&
-          d.msg.payload.jobId === "cancel-me",
-        { after: start, ms: 10000 },
-      );
-      failedEvent.catch(() => {});
-      await request(nr, $, "cmd", {
-        cmd: "add",
-        payload: "cancel me",
-        jobopts: { jobId: "cancel-me", attempts: 2, removeOnFail: false },
-      });
+      const [cancelOutputs, failed] = await Promise.all([
+        collect(nr, $("job-out"), 2, { after: start }),
+        nr.waitFor(
+          "debug",
+          (d) =>
+            d.id === $("events-out") &&
+            d.msg.topic === "failed" &&
+            d.msg.payload.jobId === "cancel-me",
+          { after: start, ms: 10000 },
+        ),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "cancel me",
+          jobopts: { jobId: "cancel-me", attempts: 2, removeOnFail: false },
+        }),
+      ]);
 
       // Proves the arity-3 processor really did make BullMQ create and track an
       // AbortController for this job: cancelJob returns false when no
       // cancellable processor is registered.
-      const cancelOutputs = await outputs;
       assert.deepEqual(
         cancelOutputs.map((rec) => rec.data.msg.payload),
         [true, true],
@@ -566,7 +571,6 @@ for (const adapter of ADAPTERS) {
       // "Only record failed metrics when job is not retrying").
       // Aborting the signal does not settle the acknowledgement on its own, so
       // this event only arrives if the abort listener failed the job.
-      const failed = await failedEvent;
       assert.match(
         failed.data.msg.payload.failedReason,
         /BullMQ job cancelled/,
@@ -2210,7 +2214,10 @@ for (const adapter of ADAPTERS) {
         ),
       );
       // Delayed probes: the worker above never picks them up.
-      await proveEventsLive($, nr, { delay: 600000 }, "delayed");
+      await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: await adapter.eventsObserver(store),
+        queue: "actioncasts",
+      });
 
       // The activation record that the last activate()/resume() returned.
       let lastActive;
@@ -2462,26 +2469,27 @@ for (const adapter of ADAPTERS) {
       ];
 
       // Armed before the command: 30 s from the addBulk for all eight, as before.
-      const delivered = collect(nr, $("run-out"), 8, {
-        ms: 30000,
-        after: nr.mark(),
-      });
-      delivered.catch(() => {});
-      const enqueued = await request(
-        nr,
-        $,
-        "cmd",
-        messageFromExampleFunction(example, "fn-notify-schedule", {
-          payload: schedule,
+      const [delivered, enqueued] = await Promise.all([
+        collect(nr, $("run-out"), 8, {
+          ms: 30000,
+          after: nr.mark(),
         }),
-      );
+        request(
+          nr,
+          $,
+          "cmd",
+          messageFromExampleFunction(example, "fn-notify-schedule", {
+            payload: schedule,
+          }),
+        ),
+      ]);
       assert.equal(
         enqueued.payload.length,
         8,
         "addBulk must enqueue every notification in the series",
       );
 
-      const messages = (await delivered).map((rec) => rec.data.msg);
+      const messages = delivered.map((rec) => rec.data.msg);
 
       // Every notification arrives intact, keyed by its own job so a
       // duplicate or a dropped one is visible rather than averaged away.
@@ -2590,15 +2598,16 @@ for (const adapter of ADAPTERS) {
       scheduled.repeat = { pattern: "*/1 * * * * *", tz: "UTC" };
 
       // Armed before the upsert: 30 s from the command for both runs, as before.
-      const repeated = collect(nr, $("run-out"), 2, {
-        ms: 30000,
-        after: nr.mark(),
-      });
-      repeated.catch(() => {});
-      const upserted = await request(nr, $, "cmd", scheduled);
+      const [repeated, upserted] = await Promise.all([
+        collect(nr, $("run-out"), 2, {
+          ms: 30000,
+          after: nr.mark(),
+        }),
+        request(nr, $, "cmd", scheduled),
+      ]);
       assert.ok(upserted.payload, "upsertJobScheduler must return the job");
 
-      const messages = (await repeated).map((rec) => rec.data.msg);
+      const messages = repeated.map((rec) => rec.data.msg);
       assert.equal(messages.length, 2);
       for (const msg of messages) {
         assert.equal(msg.payload.message.type, "digest");
