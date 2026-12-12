@@ -11,17 +11,32 @@ function report(record) {
   process.stdout.write(`otel:${JSON.stringify(record)}\n`);
 }
 
+// A span is reported when it ends, with the attributes BullMQ set on it, its kind (the
+// OpenTelemetry SpanKind number: 3 producer, 4 consumer) and the tracer name.
 trace.setGlobalTracerProvider({
-  getTracer() {
+  getTracer(tracer, version) {
     return {
-      startSpan(name) {
-        report({ kind: "span", name });
+      startSpan(name, options) {
+        const attributes = { ...options?.attributes };
         return {
-          setAttribute() {},
-          setAttributes() {},
+          setAttribute(key, value) {
+            attributes[key] = value;
+          },
+          setAttributes(values) {
+            Object.assign(attributes, values);
+          },
           addEvent() {},
           recordException() {},
-          end() {},
+          end() {
+            report({
+              kind: "span",
+              name,
+              spanKind: options?.kind,
+              tracer,
+              version,
+              attributes,
+            });
+          },
         };
       },
     };
@@ -29,24 +44,24 @@ trace.setGlobalTracerProvider({
 });
 
 metrics.setGlobalMeterProvider({
-  getMeter() {
+  getMeter(meter, version) {
     return {
       createCounter(name) {
         return {
           add: (value, attributes) =>
-            report({ kind: "metric", name, value, attributes }),
+            report({ kind: "metric", name, value, attributes, meter, version }),
         };
       },
       createHistogram(name) {
         return {
           record: (value, attributes) =>
-            report({ kind: "metric", name, value, attributes }),
+            report({ kind: "metric", name, value, attributes, meter, version }),
         };
       },
       createGauge(name) {
         return {
           record: (value, attributes) =>
-            report({ kind: "metric", name, value, attributes }),
+            report({ kind: "metric", name, value, attributes, meter, version }),
         };
       },
     };

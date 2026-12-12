@@ -277,7 +277,28 @@ async function logFence(nr, id, ms = 10000) {
   return Math.max(log.seq, comms.seq);
 }
 
+// The next recorded OpenTelemetry span or metric point after cursor `after` that `match`
+// accepts. test/helpers/otel-recorder.js, preloaded into the child, writes each as an "otel:"
+// stdout line.
+function otel(nr, match, after, ms = 10000) {
+  return nr.waitFor(
+    "log",
+    (line) => {
+      if (!line.startsWith("otel:")) {
+        return false;
+      }
+      try {
+        return match(JSON.parse(line.slice("otel:".length)));
+      } catch {
+        return false;
+      }
+    },
+    { ms, after },
+  );
+}
+
 module.exports = {
+  otel,
   SETUP_MS,
   logFence,
   proveEventsLive,

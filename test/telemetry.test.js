@@ -7,7 +7,6 @@ const test = require("node:test");
 const IORedis = require("ioredis");
 
 const registerBullMQNodes = require("../bull-queue");
-const { version: PACKAGE_VERSION } = require("../package.json");
 
 // Nothing listens here: every connection attempt fails fast (ECONNREFUSED)
 // instead of hanging or leaking into a real Redis -- same trick as
@@ -100,31 +99,46 @@ function withPatchedRequire(handler, fn) {
   }
 }
 
+// K2: a module load cannot be observed from outside the process. The live test in
+// test/integration-standalone.test.js shows that an untraced queue records no span or metric.
 test("telemetry default off: bullmq-otel is never required and no resource carries a telemetry key", async () => {
-  const node = buildServerNode({ name: "telemetrycasts" });
+  const errors = [];
+  let loadAttempts = 0;
 
+  // The hook is installed before the config node exists, so a load during construction counts.
   const resources = withPatchedRequire(
     () => {
+      // getTelemetry() swallows this throw, so the attempt is recorded in a variable.
+      loadAttempts += 1;
       throw new Error(
         "bullmq-otel must not be required while telemetry is off",
       );
     },
-    () => ({
-      queue: node.getQueue(),
-      worker: node.createWorker(async () => {}, { autorun: false }),
-      flowProducer: node.createFlowProducer(),
-      queueEvents: node.createQueueEvents(),
-    }),
+    () => {
+      const node = buildServerNode(
+        { name: "telemetrycasts" },
+        { error: (err) => errors.push(err) },
+      );
+      return {
+        node,
+        queue: node.getQueue(),
+        worker: node.createWorker(async () => {}, { autorun: false }),
+        flowProducer: node.createFlowProducer(),
+        queueEvents: node.createQueueEvents(),
+      };
+    },
   );
 
   try {
+    assert.equal(loadAttempts, 0, "bullmq-otel must not be loaded");
+    assert.deepEqual(errors, []);
     assert.equal(Object.hasOwn(resources.queue.opts, "telemetry"), false);
     assert.equal(Object.hasOwn(resources.worker.opts, "telemetry"), false);
     assert.equal(resources.flowProducer.telemetry, undefined);
     assert.equal(Object.hasOwn(resources.queueEvents.opts, "telemetry"), false);
   } finally {
     await release(
-      node,
+      resources.node,
       resources.queue,
       resources.worker,
       resources.flowProducer,
@@ -133,6 +147,8 @@ test("telemetry default off: bullmq-otel is never required and no resource carri
   }
 });
 
+// K4: the identity of the adapter instance that Queue, Worker and FlowProducer receive. A
+// live store cannot show it; the live test shows the spans that this instance produces.
 test("telemetry enabled: Queue, Worker, and FlowProducer share one cached BullMQOtel instance", async () => {
   const { BullMQOtel } = require("bullmq-otel");
   const node = buildServerNode({
@@ -154,6 +170,55 @@ test("telemetry enabled: Queue, Worker, and FlowProducer share one cached BullMQ
   }
 });
 
+// K4: how many adapter instances the config node builds. A live store cannot count a
+// discarded construction; the live test shows the spans of the instance that is shared.
+test("telemetry enabled: BullMQOtel is constructed exactly once per config node", async () => {
+  const { BullMQOtel: Real } = require("bullmq-otel");
+  let constructed = 0;
+  class CountingBullMQOtel extends Real {
+    constructor(options) {
+      super(options);
+      constructed += 1;
+    }
+  }
+
+  // The hook and the counter come first, so a construction during config construction counts.
+  const resources = withPatchedRequire(
+    () => ({ BullMQOtel: CountingBullMQOtel }),
+    () => {
+      const node = buildServerNode({ name: "telemetrycasts", telemetry: true });
+      return {
+        node,
+        queue: node.getQueue(),
+        worker: node.createWorker(async () => {}, { autorun: false }),
+        flowProducer: node.createFlowProducer(),
+      };
+    },
+  );
+  const { node } = resources;
+
+  try {
+    assert.equal(constructed, 1);
+    assert.equal(
+      resources.queue.opts.telemetry,
+      resources.worker.opts.telemetry,
+    );
+    assert.equal(
+      resources.queue.opts.telemetry,
+      resources.flowProducer.telemetry,
+    );
+  } finally {
+    await release(
+      node,
+      resources.queue,
+      resources.worker,
+      resources.flowProducer,
+    );
+  }
+});
+
+// K4: argument forwarding. QueueEventsOptions has no telemetry option, so no live record
+// could show a missing one.
 test("telemetry enabled: QueueEvents options never carry a telemetry key", async () => {
   const node = buildServerNode({ name: "telemetrycasts", telemetry: true });
 
@@ -165,6 +230,8 @@ test("telemetry enabled: QueueEvents options never carry a telemetry key", async
   }
 });
 
+// K1: bullmq-otel is a devDependency here, so the real absence of the package is not
+// available locally.
 test("telemetry enabled but bullmq-otel missing: reports exactly one node.error and resources still work", async () => {
   const errors = [];
   const node = buildServerNode(
@@ -189,30 +256,5 @@ test("telemetry enabled but bullmq-otel missing: reports exactly one node.error 
     assert.match(String(errors[0]), /bullmq-otel/);
   } finally {
     await release(node, resources.queue, resources.worker);
-  }
-});
-
-test("telemetry enabled with a blank service name falls back to the queue name", async () => {
-  const calls = [];
-  class RecordingBullMQOtel {
-    constructor(opts) {
-      calls.push(opts);
-    }
-  }
-  const node = buildServerNode({ name: "fallback-queue", telemetry: true });
-
-  const queue = withPatchedRequire(
-    () => ({ BullMQOtel: RecordingBullMQOtel }),
-    () => node.getQueue(),
-  );
-
-  try {
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].tracerName, "fallback-queue");
-    assert.equal(calls[0].meterName, "fallback-queue");
-    assert.equal(calls[0].version, PACKAGE_VERSION);
-    assert.equal(calls[0].enableMetrics, false);
-  } finally {
-    await release(node, queue);
   }
 });

@@ -13,6 +13,7 @@ const test = require("node:test");
 const { debug, flow } = require("./helpers/flows");
 const {
   collect,
+  otel,
   proveEventsLive,
   request,
   scope,
@@ -126,24 +127,6 @@ async function externalEventsObserver() {
   return readyRedisObserver(
     createRedisConnection({ kind, startupNodes, options }, require("ioredis")),
     { prefix: config.prefix },
-  );
-}
-
-// The next recorded OpenTelemetry span or metric point after cursor `after` that `match` accepts.
-function otel(nr, match, after, ms = 10000) {
-  return nr.waitFor(
-    "log",
-    (line) => {
-      if (!line.startsWith("otel:")) {
-        return false;
-      }
-      try {
-        return match(JSON.parse(line.slice("otel:".length)));
-      } catch {
-        return false;
-      }
-    },
-    { ms, after },
   );
 }
 

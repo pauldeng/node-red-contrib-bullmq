@@ -3,6 +3,8 @@
   "ci": [
     "redis: manual acknowledgement completes a BullMQ job through bullmq job",
     "postgres: manual acknowledgement completes a BullMQ job through bullmq job",
+    "redis: telemetry records producer and consumer spans and job metrics, and nothing when off",
+    "postgres: telemetry records producer and consumer spans and job metrics, and nothing when off",
     "redis: flow adds, runs, and manages BullMQ v6 schedulers",
     "postgres: flow adds, runs, and manages BullMQ v6 schedulers",
     "redis: dedicated Job Scheduler example commands work against the backend",

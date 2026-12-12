@@ -22,6 +22,7 @@ const {
   collect,
   createLiveSuite,
   logFence,
+  otel,
   proveEventsLive,
   request,
   scope,
@@ -5075,6 +5076,234 @@ for (const adapter of ADAPTERS) {
       await request(nr, $, "cmd", { cmd: "getJobCounts" });
       await nr.deploy(flow(fence($("fence"))));
       await connectionsReach(adapter, store, 0);
+    },
+  );
+}
+
+// Telemetry (docs/TELEMETRY.md), live on both backends. This child preloads
+// test/helpers/otel-recorder.js, which registers recording tracer and meter providers the way a
+// host does (NODE_OPTIONS or settings.js); the config node reads them when it builds its client.
+// One flow holds a traced queue, an untraced one, and a traced one with metrics off, so the test
+// shows the records of the switch on and their absence with a switch off. Each of the last two
+// queues runs two jobs: its worker has concurrency 1, so the second job's delivery proves the
+// first job is complete, with every span and metric of it already recorded; the test then waits
+// until both jobs are completed in the store, before the fence that ends the checked history.
+
+// Resolves when every job in `ids` is completed in the store. A worker records its completion
+// span and metric after the store call returns, so the store is the earliest place that shows
+// the end of a job.
+async function untilCompleted(adapter, store, queueName, ids) {
+  await withProducer(adapter, store, queueName, async (producer) => {
+    const deadline = AbortSignal.timeout(10000);
+    for (const id of ids) {
+      while ((await producer.getJobState(id)) !== "completed") {
+        deadline.throwIfAborted();
+        // allow-timer: the store has no completion event for a bare Queue, so poll the job's
+        // state every 50 ms, up to the deadline above
+        await delay(50, undefined, { signal: deadline });
+      }
+    }
+  });
+}
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "telemetry records producer and consumer spans and job metrics, and nothing when off",
+    { timeout: 90000 },
+    async ({ store }) => {
+      const $ = scope("telemetry");
+      const traced = "telemetry-on";
+      const untraced = "telemetry-off";
+      const noMetrics = "telemetry-nometrics";
+      const nr = await startNodeRed({
+        nodeArgs: [
+          "--require",
+          path.join(__dirname, "helpers", "otel-recorder.js"),
+        ],
+      });
+      try {
+        const runNode = (id, queue, out) => ({
+          id: $(id),
+          type: "bullmq run",
+          queue: $(queue),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[$(out)]],
+        });
+        await nr.deploy(
+          flow(
+            // A blank telemetryServiceName: the tracer and meter take the queue name.
+            queueNode(adapter, store, $("queue"), traced, {
+              telemetry: true,
+              telemetryMetrics: true,
+            }),
+            queueNode(adapter, store, $("plain-queue"), untraced),
+            // Spans only: telemetryMetrics stays off.
+            queueNode(adapter, store, $("nm-queue"), noMetrics, {
+              telemetry: true,
+            }),
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+            through($, "plain-cmd", {
+              type: "bullmq cmd",
+              queue: $("plain-queue"),
+            }),
+            through($, "nm-cmd", { type: "bullmq cmd", queue: $("nm-queue") }),
+            runNode("run", "queue", "run-out"),
+            runNode("nm-run", "nm-queue", "nm-out"),
+            debug($("nm-out")),
+            runNode("plain-run", "plain-queue", "plain-out"),
+            debug($("run-out")),
+            debug($("plain-out")),
+            fence($("fence")),
+          ),
+        );
+        await logFence(nr, $("fence"));
+        const start = nr.mark();
+
+        // The untraced queue first: two jobs run to the end and record nothing.
+        const ids = ["one", "two"];
+        const addTwo = (cmd) =>
+          Promise.all(
+            ids.map((jobId) =>
+              request(nr, $, cmd, {
+                cmd: "add",
+                payload: jobId,
+                jobopts: { jobId },
+              }),
+            ),
+          );
+        await Promise.all([
+          collect(nr, $("plain-out"), 2, { ms: 10000, after: start }),
+          addTwo("plain-cmd"),
+        ]);
+        await untilCompleted(adapter, store, untraced, ids);
+
+        // Metrics off: spans, but no bullmq.* metric point.
+        const spanOf = (kind) =>
+          otel(
+            nr,
+            (r) =>
+              r.kind === "span" &&
+              r.name === kind &&
+              r.attributes?.["bullmq.queue.name"] === noMetrics,
+            start,
+          );
+        await Promise.all([
+          collect(nr, $("nm-out"), 2, { ms: 10000, after: start }),
+          spanOf(`add ${noMetrics}.default`),
+          spanOf(`process ${noMetrics}`),
+          addTwo("nm-cmd"),
+        ]);
+        await untilCompleted(adapter, store, noMetrics, ids);
+
+        // The traced queue: arm every wait before the add, after one cursor.
+        const beforeAdd = nr.mark();
+        const ran = nr.waitFor("debug", (d) => d.id === $("run-out"), {
+          ms: 10000,
+          after: beforeAdd,
+        });
+        const forQueue = (r) => r.attributes?.["bullmq.queue.name"] === traced;
+        const metric = (name) =>
+          otel(
+            nr,
+            (r) => r.kind === "metric" && r.name === name && forQueue(r),
+            beforeAdd,
+          );
+        const [, addSpan, processSpan, completed, duration] = (
+          await Promise.all([
+            Promise.all([
+              ran,
+              otel(
+                nr,
+                (r) =>
+                  r.kind === "span" &&
+                  r.name === `add ${traced}.default` &&
+                  forQueue(r),
+                beforeAdd,
+              ),
+              otel(
+                nr,
+                (r) =>
+                  r.kind === "span" &&
+                  r.name === `process ${traced}` &&
+                  forQueue(r),
+                beforeAdd,
+              ),
+              metric("bullmq.jobs.completed"),
+              metric("bullmq.job.duration"),
+            ]),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "traced",
+              jobopts: { jobId: "telemetry-1" },
+            }),
+          ])
+        )[0];
+        const { version } = require("../package.json");
+        const span = (rec) => JSON.parse(rec.data.slice("otel:".length));
+
+        // The producer span of the add and the consumer span of the run (SpanKind 3 and 4),
+        // with the attributes BullMQ sets, from a tracer named after the queue.
+        const add = span(addSpan);
+        assert.equal(add.spanKind, 3);
+        assert.equal(add.tracer, traced);
+        assert.equal(add.version, version);
+        assert.equal(add.attributes["bullmq.job.id"], "telemetry-1");
+        assert.equal(add.attributes["bullmq.job.name"], "default");
+        const processed = span(processSpan);
+        assert.equal(processed.spanKind, 4);
+        assert.equal(processed.tracer, traced);
+        assert.equal(processed.attributes["bullmq.job.id"], "telemetry-1");
+
+        // The metrics docs/TELEMETRY.md names, from a meter named after the queue.
+        const done = span(completed);
+        assert.equal(done.meter, traced);
+        assert.equal(done.version, version);
+        assert.equal(done.value, 1);
+        assert.equal(done.attributes["bullmq.job.name"], "default");
+        const timed = span(duration);
+        assert.equal(timed.meter, traced);
+        assert.equal(typeof timed.value, "number");
+        assert.ok(timed.value >= 0);
+
+        // The later traced records prove the recorder was live all along: the jobs of the
+        // untraced and metrics-off queues, which ran before them, left no forbidden record
+        // and no error.
+        const settled = await logFence(nr, $("fence"));
+        const records = nr.history(start, settled);
+        assert.deepEqual(
+          records
+            .filter(
+              (rec) =>
+                rec.kind === "log" &&
+                rec.data.startsWith("otel:") &&
+                rec.data.includes(untraced),
+            )
+            .map((rec) => rec.data),
+          [],
+        );
+        assert.deepEqual(
+          records
+            .filter(
+              (rec) =>
+                rec.kind === "log" &&
+                rec.data.startsWith("otel:") &&
+                JSON.parse(rec.data.slice("otel:".length)).kind === "metric" &&
+                rec.data.includes(noMetrics),
+            )
+            .map((rec) => rec.data),
+          [],
+        );
+        assert.deepEqual(
+          records
+            .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+            .map((rec) => rec.data),
+          [],
+        );
+      } finally {
+        await nr.stop();
+      }
     },
   );
 }
