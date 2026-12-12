@@ -78,11 +78,11 @@
     "email": "dengpeng.cn@gmail.com"
   },
   "devDependencies": {
+    "@opentelemetry/api": "1.10.0",
     "@playwright/test": "1.62.1",
     "bullmq-otel": "2.0.1",
     "c8": "12.0.0",
     "node-red": "5.0.4",
-    "node-red-node-test-helper": "^0.3.6",
     "pg": "8.23.0",
     "prettier": "3.9.6"
   }

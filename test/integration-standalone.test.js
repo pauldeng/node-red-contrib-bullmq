@@ -18,6 +18,7 @@ const { debug, flow } = require("./helpers/flows");
 const {
   collect,
   createLiveSuite,
+  proveEventsLive,
   request,
   scope,
   through,
@@ -69,42 +70,6 @@ function nextFrom(nr, id, previous, ms) {
     ms,
     after: previous?.seq,
   });
-}
-
-// QueueEvents.waitUntilReady() resolves when the connection is ready, NOT when its blocking
-// stream read is live, so an event written first can be lost. Prove the subscription instead:
-// add probe jobs until the events node reports one. A probe event proves that the stream read
-// is live, so the events the test asserts on afterwards cannot be missed. `probeOptions` and
-// `event` choose a probe the test's own worker (if any) will not pick up: a delayed job emits
-// "delayed" and stays out of every worker's way.
-async function proveEventsLive($, nr, probeOptions, event) {
-  await nr.waitFor(
-    "status",
-    (s, rec) => rec.id === $("events") && s.text === "connected",
-  );
-  for (let attempt = 1; attempt <= 20; attempt += 1) {
-    await request(nr, $, "cmd", {
-      cmd: "add",
-      payload: "events probe",
-      jobopts: { jobId: `probe-${attempt}`, ...probeOptions },
-    });
-    try {
-      await nr.waitFor(
-        "debug",
-        (d) =>
-          d.id === $("events-out") &&
-          d.msg.topic === event &&
-          String(d.msg.payload.jobId).startsWith("probe-"),
-        { ms: 500 },
-      );
-      return;
-    } catch (err) {
-      if (!err.message.startsWith("timed out")) {
-        throw err;
-      }
-    }
-  }
-  throw new Error("bullmq events never reported a probe job");
 }
 
 function readExampleFlow(relativePath) {

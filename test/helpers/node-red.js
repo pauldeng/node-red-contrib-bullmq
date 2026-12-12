@@ -338,10 +338,20 @@ async function startNodeRed({
       deploying = true;
       try {
         const after = mark();
+        // Credentials travel in the top-level map of the v2 body, never in the flow array: a
+        // per-node credentials value is not a credential store entry, and Node-RED keeps a
+        // stored value for a "__PWRD__" placeholder, so it could be silently dropped.
+        const credentials = {};
+        const plain = flows.map(({ credentials: own, ...node }) => {
+          if (own !== undefined) {
+            credentials[node.id] = own;
+          }
+          return node;
+        });
         const { rev } = await api(
           "POST",
           "/flows",
-          { flows },
+          { flows: plain, credentials },
           {
             "Node-RED-Deployment-Type": type,
             "Node-RED-API-Version": "v2", // v2 returns { rev }
@@ -389,10 +399,21 @@ async function startNodeRed({
   }
 }
 
-function childEnv() {
+// The child's environment: ours, minus anything that could carry a secret or configure a
+// connection. libpq's PG* variables are read by the `pg` driver (an exported PGSSLMODE turns on
+// TLS); BULLMQ_* and MEMORYDB_* hold the deployment tests' settings and passwords; and any name
+// mentioning PASSWORD, SECRET or TOKEN is dropped on principle. A flow gets only its deployed
+// settings, and a child process listing (NODE_DEBUG=child_process) shows none of them.
+function childEnv(env = process.env) {
   return Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("PG")),
+    Object.entries(env).filter(
+      ([name]) =>
+        !/^(PG|BULLMQ_|MEMORYDB_)/.test(name) &&
+        // Debug output (ioredis writes AUTH arguments under DEBUG) is captured in log lines.
+        !["DEBUG", "NODE_DEBUG"].includes(name) &&
+        !/PASSWORD|SECRET|TOKEN/i.test(name),
+    ),
   );
 }
 
-module.exports = { startNodeRed };
+module.exports = { childEnv, startNodeRed };

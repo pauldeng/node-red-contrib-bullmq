@@ -35,7 +35,8 @@
 - `test/integration-postgres-tls.test.js`: opt-in PostgreSQL verified-TLS round trip and missing-CA failure on the real Node-RED child-process harness (both cases share one database), plus the always-on SNI check of `ssl.servername`.
 - `test/helpers/live.js`: shared fixture, `liveTest` queue, and `through`/`request`/`collect` helpers for the live suites.
 - `test/integration-standalone.test.js`: opt-in local Redis/PostgreSQL flows on the real Node-RED child-process harness (one child per backend), standing command/action coverage, schedulers, delayed jobs, events, and flow producer jobs.
-- `test/integration-deployment.test.js`: opt-in external Redis/PostgreSQL deployment flow test used by Docker and MemoryDB.
+- `test/integration-deployment.test.js`: opt-in external Redis/PostgreSQL deployment flow test used by Docker and MemoryDB, on the real Node-RED child-process harness with the telemetry recorder preloaded.
+- `test/helpers/otel-recorder.js`: `--require` preload for a Node-RED child; registers recording tracer and meter providers and writes each span and metric point as an `otel:` stdout line.
 - `test/integration-harness.test.js`: opt-in tracer on the real Node-RED child-process harness: the manual acknowledgement flow on both backends.
 - `test/helpers/stores.js`: local Redis/PostgreSQL integration fixtures and backend adapters.
 - `test/helpers/node-red.js`: starts a real Node-RED child process; deploys flows through the admin API and records debug, status and deploy events from `/comms`, and logs from the child's stdout and stderr.

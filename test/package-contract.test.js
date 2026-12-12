@@ -98,7 +98,13 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.devDependencies?.pg, "8.23.0");
   assert.equal(packageJson.devDependencies?.["node-red"], "5.0.4");
   assert.equal(packageJson.devDependencies?.prettier, "3.9.6");
-  assert.ok(packageJson.devDependencies?.["node-red-node-test-helper"]);
+  // test/helpers/otel-recorder.js imports it directly in the Node-RED child.
+  assert.equal(packageJson.devDependencies?.["@opentelemetry/api"], "1.10.0");
+  // Runtime tests drive a real Node-RED child process; the in-process helper is gone.
+  assert.equal(
+    packageJson.devDependencies?.["node-red-node-test-helper"],
+    undefined,
+  );
 
   // Tests run on node:test; mocha and sinon are not used directly.
   assert.equal(packageJson.devDependencies?.mocha, undefined);

@@ -2,10 +2,12 @@
 // observed through the admin API and /comms. Opt in with BULLMQ_INTEGRATION=1, like
 // test/integration-standalone.test.js, which runs on the same harness.
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const test = require("node:test");
 
 const { debug, flow, inject } = require("./helpers/flows");
-const { startNodeRed } = require("./helpers/node-red");
+const { childEnv, startNodeRed } = require("./helpers/node-red");
 const { ADAPTERS } = require("./helpers/stores");
 
 const enabled = process.env.BULLMQ_INTEGRATION === "1";
@@ -87,3 +89,48 @@ for (const adapter of ADAPTERS) {
     },
   );
 }
+
+test("childEnv drops connection settings and anything that can carry a secret", () => {
+  const env = childEnv({
+    PATH: "/bin",
+    NODE_V8_COVERAGE: "/tmp/coverage",
+    PGSSLMODE: "require",
+    BULLMQ_PASSWORD: "a",
+    BULLMQ_HOST: "h",
+    MEMORYDB_ENDPOINT: "e",
+    DB_PASSWORD: "b",
+    api_token: "c",
+    MY_SECRET_KEY: "d",
+    DEBUG: "ioredis:*",
+    NODE_DEBUG: "child_process",
+  });
+  assert.deepEqual(env, { PATH: "/bin", NODE_V8_COVERAGE: "/tmp/coverage" });
+});
+
+test(
+  "deploy sends credentials in the top-level map, so no flow file holds a credential value",
+  { skip: enabled ? false : "set BULLMQ_INTEGRATION=1 to run", timeout: 60000 },
+  async () => {
+    const secret = "harness-secret-value-7f3a";
+    const nr = await startNodeRed();
+    try {
+      await nr.deploy(
+        flow({
+          id: "queue",
+          type: "bullmq-queue-server",
+          name: "credcasts",
+          address: "127.0.0.1",
+          port: "1",
+          credentials: { password: secret },
+        }),
+      );
+      // Node-RED has stored the flows by now; neither stored file may hold the value.
+      for (const file of ["flows.json", "flows_cred.json"]) {
+        const text = await fs.readFile(path.join(nr.userDir, file), "utf8");
+        assert.ok(!text.includes(secret), `${file} must not hold the password`);
+      }
+    } finally {
+      await nr.stop();
+    }
+  },
+);

@@ -134,7 +134,7 @@ Current executable fixtures:
 - `postgres-plain`: PostgreSQL without TLS
 - `postgres-tls`: PostgreSQL with the Docker-only self-signed TLS fixture
 
-The shared deployment test proves Node-RED load, credential-backed auth, add/run delivery, native scheduler creation/removal, absolute scheduler minute/second metadata, live cancellation retries and `cancelAllJobs`, and OpenTelemetry add/process spans plus completed/duration metrics. The Docker topology fixtures use local self-signed test certificates and disable certificate verification. The dedicated PostgreSQL TLS integration test verifies that certificate through the credential-backed CA field; MemoryDB covers verified TLS for Redis.
+The shared deployment test runs Node-RED as a real child process (one per deployment) with `test/helpers/otel-recorder.js` preloaded: the recorder registers tracer and meter providers in the child and reports each span and metric point as an `otel:` stdout line, which the test reads as log records. It proves Node-RED load, credential-backed auth, add/run delivery, native scheduler creation/removal, absolute scheduler minute/second metadata, live cancellation retries and `cancelAllJobs`, and OpenTelemetry add/process spans plus completed/duration metrics. The Docker topology fixtures use local self-signed test certificates and disable certificate verification. The dedicated PostgreSQL TLS integration test verifies that certificate through the credential-backed CA field; MemoryDB covers verified TLS for Redis.
 
 ## AWS MemoryDB
 

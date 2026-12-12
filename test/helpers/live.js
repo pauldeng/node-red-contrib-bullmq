@@ -180,6 +180,55 @@ async function collect(nr, id, count, { ms = 10000, after } = {}) {
   return records;
 }
 
+// QueueEvents.waitUntilReady() resolves when the connection is ready, NOT when its blocking
+// stream read is live, so an event written first can be lost. Prove the subscription instead:
+// add probe jobs until the events node reports one. A probe event proves that the stream read
+// is live, so the events the test asserts on afterwards cannot be missed. `probeOptions` and
+// `event` choose a probe the test's own worker (if any) will not pick up: a delayed job emits
+// "delayed" and stays out of every worker's way.
+// `names` renames the nodes: the bullmq cmd node that adds the probes (through(), default
+// "cmd"), the bullmq events node ("events") and its debug node ("events-out").
+async function proveEventsLive(
+  $,
+  nr,
+  probeOptions,
+  event,
+  { cmd = "cmd", events = "events", out = "events-out" } = {},
+) {
+  await nr.waitFor(
+    "status",
+    (s, rec) => rec.id === $(events) && s.text === "connected",
+  );
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    // Armed before the probe is added, with a cursor taken first: only an event after this
+    // probe counts, and the add's own round trip is inside the window.
+    const jobId = `probe-${attempt}`;
+    const reported = nr.waitFor(
+      "debug",
+      (d) =>
+        d.id === $(out) &&
+        d.msg.topic === event &&
+        String(d.msg.payload.jobId) === jobId,
+      { ms: 2000, after: nr.mark() },
+    );
+    reported.catch(() => {}); // observed below; a failed add must not leave it unhandled
+    await request(nr, $, cmd, {
+      cmd: "add",
+      payload: "events probe",
+      jobopts: { jobId, ...probeOptions },
+    });
+    try {
+      await reported;
+      return;
+    } catch (err) {
+      if (!err.message.startsWith("timed out")) {
+        throw err;
+      }
+    }
+  }
+  throw new Error("bullmq events never reported a probe job");
+}
+
 // Closes a startup window on both record streams. Status and debug records arrive over /comms,
 // log lines over the child's stdout pipe, so a record on one stream can overtake an earlier
 // record on the other. The flow's `fence(id)` node writes a warn-level log line and a debug
@@ -204,6 +253,7 @@ async function logFence(nr, id, ms = 10000) {
 module.exports = {
   SETUP_MS,
   logFence,
+  proveEventsLive,
   setupMessage,
   within,
   collect,

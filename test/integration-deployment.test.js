@@ -1,14 +1,24 @@
+// Deployment-matrix flow test on the real Node-RED harness (test/helpers/node-red.js): a child
+// process, one per deployment, observed through the admin API and /comms. Run by
+// scripts/run-deployment-tests.js against each Docker topology (and MemoryDB), which sets the
+// BULLMQ_* variables the config node below is built from.
+//
+// Telemetry: the child preloads test/helpers/otel-recorder.js, which registers recording tracer
+// and meter providers and reports every span and metric point as an "otel:" stdout line; this
+// test waits on those log records. Credentials travel only in the POST /flows body.
 const assert = require("node:assert/strict");
-const { EventEmitter, on, once } = require("node:events");
-const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { setTimeout: sleep } = require("node:timers/promises");
 const test = require("node:test");
 
-const { metrics, trace } = require("@opentelemetry/api");
-const helper = require("node-red-node-test-helper");
-const bullNodes = require("../bull-queue");
+const { debug, flow } = require("./helpers/flows");
+const {
+  collect,
+  proveEventsLive,
+  request,
+  scope,
+  through,
+} = require("./helpers/live");
+const { startNodeRed } = require("./helpers/node-red");
 
 const enabled = process.env.BULLMQ_EXTERNAL_BACKEND === "1";
 
@@ -68,231 +78,170 @@ function externalQueueNode(name, id = "queue") {
   };
 }
 
-function externalCredentials(...ids) {
-  const credentials = {
+function externalCredentials() {
+  return {
     password: process.env.BULLMQ_PASSWORD || "",
     sentinelPassword: process.env.BULLMQ_SENTINEL_PASSWORD || "",
   };
-  return {
-    ...Object.fromEntries(ids.map((id) => [id, credentials])),
-  };
 }
 
-async function waitForInput(node, timeoutMs = 10000) {
-  const [msg] = await once(node, "input", {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return msg;
-}
-
-// events.on() is the multi-message counterpart to the once() above: it buffers
-// while the loop body runs, and breaking out of the loop removes the listener,
-// so nothing is dropped and nothing is left attached. The listener is
-// registered synchronously by the on() call, before the first await, which is
-// what lets a caller start waiting and only then trigger the work.
-async function waitForInputMessages(node, count, timeoutMs = 10000) {
-  const messages = [];
-  try {
-    for await (const [msg] of on(node, "input", {
-      signal: AbortSignal.timeout(timeoutMs),
-    })) {
-      messages.push(msg);
-      if (messages.length === count) {
-        return messages;
+// The next recorded OpenTelemetry span or metric point after cursor `after` that `match` accepts.
+function otel(nr, match, after, ms = 10000) {
+  return nr.waitFor(
+    "log",
+    (line) => {
+      if (!line.startsWith("otel:")) {
+        return false;
       }
-    }
-  } catch (err) {
-    // Keep the diagnostic the timeout deserves; a bare AbortError says nothing
-    // about how many of the expected messages did arrive.
-    if (err.name === "AbortError" || err.name === "TimeoutError") {
-      throw new Error(
-        `Timed out waiting for ${count} input messages (received ${messages.length})`,
-      );
-    }
-    throw err;
-  }
-  return messages;
-}
-
-async function startHelper() {
-  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-bullmq-deploy-"));
-  helper.init(require.resolve("node-red"), {
-    userDir,
-    flowFile: "flows.json",
-    credentialSecret: false,
-    logging: { console: { level: "fatal" } },
-  });
-  await helper.startServer();
-  return userDir;
-}
-
-async function stopHelper(userDir) {
-  await helper.unload();
-  await helper.stopServer();
-  fs.rmSync(userDir, { recursive: true, force: true });
-}
-
-function installTelemetryRecorder() {
-  const spans = [];
-  const metricRecords = [];
-  // The recorder is the only place a metric arrives, so make it the event
-  // source too: waitForMetric() below resolves off this emitter instead of
-  // polling metricRecords on an interval.
-  const recorded = new EventEmitter();
-  function record(name, value) {
-    metricRecords.push([name, value]);
-    recorded.emit(name);
-  }
-  trace.setGlobalTracerProvider({
-    getTracer() {
-      return {
-        startSpan(name) {
-          spans.push(name);
-          return {
-            setAttribute() {},
-            setAttributes() {},
-            addEvent() {},
-            recordException() {},
-            end() {},
-          };
-        },
-      };
+      try {
+        return match(JSON.parse(line.slice("otel:".length)));
+      } catch {
+        return false;
+      }
     },
-  });
-  metrics.setGlobalMeterProvider({
-    getMeter() {
-      return {
-        createCounter(name) {
-          return { add: (value) => record(name, value) };
-        },
-        createHistogram(name) {
-          return { record: (value) => record(name, value) };
-        },
-        createGauge(name) {
-          return { record: (value) => record(name, value) };
-        },
-      };
-    },
-  });
-  async function waitForMetric(name, timeoutMs = 5000) {
-    if (metricRecords.some(([recordedName]) => recordedName === name)) {
-      return;
-    }
-    await once(recorded, name, { signal: AbortSignal.timeout(timeoutMs) });
-  }
-
-  return { spans, metricRecords, waitForMetric };
+    { ms, after },
+  );
 }
 
 test(
   "external backend deployment verifies scheduling, cancellation, and telemetry",
-  { skip: !enabled },
+  { skip: !enabled, timeout: 120000 },
   async () => {
-    const telemetry = installTelemetryRecorder();
     const name = queueName();
-    const userDir = await startHelper();
-
+    const $ = scope("dep");
+    const nr = await startNodeRed({
+      nodeArgs: [
+        "--require",
+        path.join(__dirname, "helpers", "otel-recorder.js"),
+      ],
+    });
     try {
-      const flow = [
-        { id: "tab", type: "tab", label: "deployment" },
-        { ...externalQueueNode(name), telemetry: true, telemetryMetrics: true },
-        externalQueueNode(`${name}-cancel`, "cancel-queue"),
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          name: "cmd",
-          queue: "queue",
-          x: 360,
-          y: 120,
-          wires: [["cmd-out"]],
-        },
-        { id: "cmd-out", type: "helper", z: "tab", x: 560, y: 120, wires: [] },
-        {
-          id: "run",
-          type: "bullmq run",
-          z: "tab",
-          name: "run",
-          queue: "queue",
-          completionMode: "immediate",
-          ackTimeout: 300000,
-          concurrency: 1,
-          x: 360,
-          y: 220,
-          wires: [["run-out"]],
-        },
-        { id: "run-out", type: "helper", z: "tab", x: 560, y: 220, wires: [] },
-        {
-          id: "cancel-cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "cancel-queue",
-          wires: [[]],
-        },
-        {
-          id: "cancel-run",
-          type: "bullmq run",
-          z: "tab",
-          queue: "cancel-queue",
-          completionMode: "manual",
-          ackTimeout: 300000,
-          concurrency: 2,
-          wires: [["active-out"]],
-        },
-        { id: "active-out", type: "helper", z: "tab", wires: [] },
-        {
-          id: "cancel-one",
-          type: "bullmq job",
-          z: "tab",
-          action: "cancelJob",
-          wires: [["cancel-one-out"]],
-        },
-        { id: "cancel-one-out", type: "helper", z: "tab", wires: [] },
-        {
-          id: "cancel-all",
-          type: "bullmq job",
-          z: "tab",
-          action: "cancelAllJobs",
-          wires: [["cancel-all-out"]],
-        },
-        { id: "cancel-all-out", type: "helper", z: "tab", wires: [] },
-      ];
-
-      await helper.load(
-        bullNodes,
-        flow,
-        externalCredentials("queue", "cancel-queue"),
+      await nr.deploy(
+        flow(
+          {
+            ...externalQueueNode(name, $("queue")),
+            telemetry: true,
+            telemetryMetrics: true,
+            credentials: externalCredentials(),
+          },
+          {
+            ...externalQueueNode(`${name}-cancel`, $("cancel-queue")),
+            credentials: externalCredentials(),
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("run"),
+            type: "bullmq run",
+            queue: $("queue"),
+            completionMode: "immediate",
+            ackTimeout: 300000,
+            concurrency: 1,
+            wires: [[$("run-out")]],
+          },
+          debug($("run-out")),
+          through($, "cancel-cmd", {
+            type: "bullmq cmd",
+            queue: $("cancel-queue"),
+          }),
+          // Every active job is shown, and only the retry job is cancelled by the flow itself:
+          // the switch hands "cancel every attempt" (each of its two attempts) to cancelJob.
+          {
+            id: $("cancel-run"),
+            type: "bullmq run",
+            queue: $("cancel-queue"),
+            completionMode: "manual",
+            ackTimeout: 300000,
+            concurrency: 2,
+            wires: [[$("active-out"), $("cancel-switch")]],
+          },
+          debug($("active-out")),
+          {
+            id: $("cancel-switch"),
+            type: "switch",
+            property: "payload",
+            propertyType: "msg",
+            rules: [{ t: "eq", v: "cancel every attempt", vt: "str" }],
+            checkall: "true",
+            outputs: 1,
+            wires: [[$("cancel-one")]],
+          },
+          {
+            id: $("cancel-one"),
+            type: "bullmq job",
+            action: "cancelJob",
+            wires: [[$("cancel-one-out")]],
+          },
+          debug($("cancel-one-out")),
+          through($, "cancel-all", {
+            type: "bullmq job",
+            action: "cancelAllJobs",
+          }),
+          // Reports the final failures of the cancel queue.
+          {
+            id: $("events"),
+            type: "bullmq events",
+            queue: $("cancel-queue"),
+            events: "delayed,failed",
+            wires: [[$("events-out")]],
+          },
+          debug($("events-out")),
+        ),
       );
-      const cmd = helper.getNode("cmd");
-      const cmdOut = helper.getNode("cmd-out");
-      const runOut = helper.getNode("run-out");
+      // The final failed events asserted below are lost if they are written before the
+      // events node's stream read is live. Prove that first, with a delayed probe job that
+      // the cancel worker never picks up.
+      await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        cmd: "cancel-cmd",
+      });
 
-      const addOutput = waitForInput(cmdOut);
-      const runOutput = waitForInput(runOut);
-      cmd.receive({
+      // Everything below is armed before the add, after one cursor: only records the add
+      // causes count. Spans and metric points are scoped to the tested queue.
+      const beforeAdd = nr.mark();
+      const ran = nr.waitFor("debug", (d) => d.id === $("run-out"), {
+        ms: 10000,
+        after: beforeAdd,
+      });
+      const forQueue = (r) => r.attributes?.["bullmq.queue.name"] === name;
+      const telemetry = [
+        otel(
+          nr,
+          (r) =>
+            r.kind === "metric" &&
+            r.name === "bullmq.jobs.completed" &&
+            forQueue(r),
+          beforeAdd,
+        ),
+        otel(
+          nr,
+          (r) => r.kind === "span" && r.name.startsWith(`add ${name}.`),
+          beforeAdd,
+        ),
+        otel(
+          nr,
+          (r) => r.kind === "span" && r.name === `process ${name}`,
+          beforeAdd,
+        ),
+        otel(
+          nr,
+          (r) =>
+            r.kind === "metric" &&
+            r.name === "bullmq.job.duration" &&
+            forQueue(r),
+          beforeAdd,
+        ),
+      ];
+      const armed = Promise.all([ran, ...telemetry]);
+      armed.catch(() => {}); // observed below; a failed add must not leave it unhandled
+      const added = await request(nr, $, "cmd", {
         cmd: "add",
         payload: "docker deployment payload",
         jobopts: { removeOnComplete: true },
       });
+      assert.equal(added.payload.name, "default");
+      const [output] = await armed;
+      assert.equal(output.data.msg.payload, "docker deployment payload");
 
-      assert.equal((await addOutput).payload.name, "default");
-      assert.equal((await runOutput).payload, "docker deployment payload");
-      await telemetry.waitForMetric("bullmq.jobs.completed");
-      assert.ok(telemetry.spans.some((name) => name.startsWith("add ")));
-      assert.ok(telemetry.spans.some((name) => name.startsWith("process ")));
-      assert.ok(
-        telemetry.metricRecords.some(
-          ([name]) => name === "bullmq.jobs.completed",
-        ),
-      );
-      assert.ok(
-        telemetry.metricRecords.some(
-          ([name]) => name === "bullmq.job.duration",
-        ),
-      );
-
-      const scheduleOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const scheduled = await request(nr, $, "cmd", {
         cmd: "upsertJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
         repeat: { pattern: "30 9,19,29,39,49,59 * * * *", tz: "UTC" },
@@ -302,14 +251,13 @@ test(
           opts: { removeOnComplete: true },
         },
       });
-      assert.equal((await scheduleOutput).payload.name, "default");
+      assert.equal(scheduled.payload.name, "default");
 
-      const getOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const fetched = await request(nr, $, "cmd", {
         cmd: "getJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
       });
-      const scheduler = (await getOutput).payload;
+      const scheduler = fetched.payload;
       assert.equal(scheduler.key, "gateway-FCC23DFFFE0AA2A8");
       if (scheduler.next) {
         const next = new Date(scheduler.next);
@@ -317,61 +265,94 @@ test(
         assert.ok([9, 19, 29, 39, 49, 59].includes(next.getMinutes()));
       }
 
-      const removeOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const removed = await request(nr, $, "cmd", {
         cmd: "removeJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
       });
-      assert.equal((await removeOutput).payload, true);
+      assert.equal(removed.payload, true);
 
-      const cancelCmd = helper.getNode("cancel-cmd");
-      const activeOut = helper.getNode("active-out");
-      const cancelOne = helper.getNode("cancel-one");
-      const retryCancellations = waitForInputMessages(
-        helper.getNode("cancel-one-out"),
-        2,
-      );
-      const cancelEachAttempt = (msg) => cancelOne.receive(msg);
-      activeOut.on("input", cancelEachAttempt);
-      cancelCmd.receive({
+      // cancelJob aborts each live retry attempt: the flow cancels both attempts of the job.
+      // The events node reports each final failure; a wait is armed before the command that
+      // causes it, with a cursor, and matches the job's explicit id.
+      const failedJob = (jobId, after) =>
+        nr.waitFor(
+          "debug",
+          (d) =>
+            d.id === $("events-out") &&
+            d.msg.topic === "failed" &&
+            d.msg.payload.jobId === jobId,
+          { ms: 20000, after },
+        );
+      const beforeRetry = nr.mark();
+      const retryCancellations = collect(nr, $("cancel-one-out"), 2, {
+        ms: 20000,
+        after: beforeRetry,
+      });
+      const retryFailed = failedJob("retry-job", beforeRetry);
+      for (const pending of [retryCancellations, retryFailed]) {
+        pending.catch(() => {});
+      }
+      await request(nr, $, "cancel-cmd", {
         cmd: "add",
         payload: "cancel every attempt",
-        jobopts: { attempts: 2, removeOnFail: false },
+        jobopts: { jobId: "retry-job", attempts: 2, removeOnFail: false },
       });
       assert.deepEqual(
-        (await retryCancellations).map((msg) => msg.payload),
+        (await retryCancellations).map((rec) => rec.data.msg.payload),
         [true, true],
       );
-      activeOut.removeListener("input", cancelEachAttempt);
+      await retryFailed;
 
-      const activeBatch = waitForInputMessages(activeOut, 2);
-      const cancelAllOutput = waitForInput(helper.getNode("cancel-all-out"));
-      cancelCmd.receive({
+      // cancelAllJobs aborts every active job of the worker.
+      const beforeBatch = nr.mark();
+      const activeBatch = collect(nr, $("active-out"), 2, {
+        ms: 20000,
+        after: beforeBatch,
+      });
+      activeBatch.catch(() => {});
+      const cancelAllOutput = nr.waitFor(
+        "debug",
+        (d) => d.id === $("cancel-all-out"),
+        { ms: 20000, after: beforeBatch },
+      );
+      cancelAllOutput.catch(() => {});
+      await request(nr, $, "cancel-cmd", {
         cmd: "addBulk",
         payload: [
-          { name: "first", data: { payload: "first" } },
-          { name: "second", data: { payload: "second" } },
+          {
+            name: "first",
+            data: { payload: "first" },
+            opts: { jobId: "batch-1" },
+          },
+          {
+            name: "second",
+            data: { payload: "second" },
+            opts: { jobId: "batch-2" },
+          },
         ],
       });
       const [firstActive] = await activeBatch;
-      helper.getNode("cancel-all").receive(firstActive);
-      assert.equal((await cancelAllOutput).payload, true);
-
-      // No local event source for this one: the flow under test has no bullmq
-      // events node, and adding one to observe the count would change what is
-      // being tested. Poll the datastore's own state instead -- a bounded
-      // retry on a real condition, not a fixed sleep.
-      const cancelQueue = helper.getNode("cancel-queue").getQueue();
-      const failedDeadline = Date.now() + 10000;
-      while (
-        (await cancelQueue.getFailedCount()) !== 3 &&
-        Date.now() < failedDeadline
-      ) {
-        await sleep(25);
+      // Armed before cancelAllJobs, with its own cursor: both batch jobs must then fail.
+      const beforeCancelAll = nr.mark();
+      const batchFailed = ["batch-1", "batch-2"].map((id) =>
+        failedJob(id, beforeCancelAll),
+      );
+      for (const pending of batchFailed) {
+        pending.catch(() => {});
       }
-      assert.equal(await cancelQueue.getFailedCount(), 3);
+      await nr.send($("cancel-all-in"), firstActive.data.msg);
+      assert.equal((await cancelAllOutput).data.msg.payload, true);
+      await Promise.all(batchFailed);
+
+      // Three jobs ended failed: the retry job once, after its last attempt, and both batch
+      // jobs.
+      const counts = await request(nr, $, "cancel-cmd", {
+        cmd: "getJobCounts",
+        types: ["failed"],
+      });
+      assert.equal(counts.payload.failed, 3);
     } finally {
-      await stopHelper(userDir);
+      await nr.stop();
     }
   },
 );
