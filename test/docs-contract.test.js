@@ -43,7 +43,7 @@ test("README documents BullMQ migration, supported deployments, and unsupported 
   for (const text of [
     "BullMQ 6.3.1",
     "Node-RED 5",
-    "Node.js 22.9",
+    "Node.js 24",
     "@pauldeng/node-red-contrib-bullmq",
     "npm install @pauldeng/node-red-contrib-bullmq",
     "https://github.com/pauldeng/node-red-contrib-bullmq",
@@ -325,7 +325,7 @@ test("examples include scheduled and cron notification flows", () => {
   assert.ok(!("password" in queue), "a shipped flow must carry no password");
 });
 
-test("public package docs and helpers use the BullMQ repo name and Node.js 22.9 support", () => {
+test("public package docs and helpers use the BullMQ repo name and Node.js 24 support", () => {
   const files = [
     "README.md",
     "docs/REFERENCE_MAP.md",
@@ -340,6 +340,7 @@ test("public package docs and helpers use the BullMQ repo name and Node.js 22.9 
     "docs/CONNECTIONS.md",
     "docs/TELEMETRY.md",
     "examples/README.md",
+    "CONTRIBUTING.md",
     "package.json",
     "package-lock.json",
     "scripts/run-deployment-tests.js",
@@ -356,10 +357,20 @@ test("public package docs and helpers use the BullMQ repo name and Node.js 22.9 
     /github\.com\/pauldeng\/node-red-contrib-bull(?!mq)/,
     "old repository URL must not remain in public docs or helpers",
   );
+  // The retired floor is checked only in the current-floor docs and helpers.
+  // package-lock.json is excluded: its dependencies declare their own ">=22.9.0".
+  // docs/MIGRATION.md is excluded: it must name the old floor.
+  const currentFloorText = files
+    .filter(
+      (file) => !["package-lock.json", "docs/MIGRATION.md"].includes(file),
+    )
+    .filter((file) => fs.existsSync(path.join(repoRoot, file)))
+    .map(read)
+    .join("\n");
   assert.doesNotMatch(
-    allText,
-    /Node\.js 24|Node\.js 24\+|>=24/,
-    "Node.js 24 must not remain the public runtime floor",
+    currentFloorText,
+    /Node\.js 22\b|>=22\b/,
+    "Node.js 22.9 must not remain the public runtime floor",
   );
   assert.doesNotMatch(
     allText,
@@ -367,7 +378,10 @@ test("public package docs and helpers use the BullMQ repo name and Node.js 22.9 
     "the retired Node.js 18 / Node-RED 4.1 floors must not creep back",
   );
   assert.match(allText, /github\.com\/pauldeng\/node-red-contrib-bullmq/);
-  assert.match(allText, /Node\.js 22\.9/);
+  // Each file that states the floor must state the current one.
+  for (const file of ["README.md", "CONTRIBUTING.md", "docs/RULES.md"]) {
+    assert.match(read(file), /Node\.js 24\b/, `${file} must state Node.js 24`);
+  }
 });
 
 test("maintained docs match current BullMQ runtime contracts", () => {

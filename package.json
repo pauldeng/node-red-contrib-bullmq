@@ -12,7 +12,7 @@
     "docs/*.md"
   ],
   "engines": {
-    "node": ">=22.9"
+    "node": ">=24"
   },
   "scripts": {
     "test": "node --test test/*.test.js",

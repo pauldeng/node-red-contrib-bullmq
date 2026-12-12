@@ -2,7 +2,7 @@
 
 ## Development Setup
 
-Use Node.js 22.9 or newer, the floor for both the published package and Node-RED 5, and install from the lockfile:
+Use Node.js 24 or newer, the floor for both the published package and local development, and install from the lockfile:
 
 ```sh
 npm ci

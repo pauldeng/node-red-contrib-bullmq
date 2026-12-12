@@ -24,7 +24,7 @@ Repository: <https://github.com/pauldeng/node-red-contrib-bullmq>
 ## Requirements
 
 - Node-RED 5.x
-- Node.js 22.9+
+- Node.js 24+
 - BullMQ 6.3.1
 - One backend per queue config: Redis, or PostgreSQL 13+ (14+ recommended) with the optional peer dependency `pg` installed
 

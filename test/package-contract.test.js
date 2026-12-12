@@ -11,7 +11,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
-test("package metadata targets BullMQ, Node.js 22.9+, and Node-RED 5.x", () => {
+test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.name, "@pauldeng/node-red-contrib-bullmq");
   assert.equal(packageJson.version, "2.0.0");
   assert.equal(packageJson.main, "bull-queue.js");
@@ -73,7 +73,7 @@ test("package metadata targets BullMQ, Node.js 22.9+, and Node-RED 5.x", () => {
     undefined,
   );
 
-  assert.equal(packageJson.engines?.node, ">=22.9");
+  assert.equal(packageJson.engines?.node, ">=24");
   assert.equal(packageJson["node-red"]?.version, ">=5.0.0 <6");
 
   assert.equal(packageJson.devDependencies?.["@playwright/test"], "1.62.1");
@@ -196,8 +196,11 @@ test("GitHub CI workflow verifies the Node-RED package release contract", () => 
     "actions/checkout@",
     "actions/setup-node@",
     "cache: npm",
-    "22.x",
-    "24.x",
+    // The lint job runs on 24.x. The test matrix runs the exact engines floor and the
+    // newest LTS line.
+    "node-version: 24.x",
+    "- 24.0.0",
+    "- 26.x",
     "npm ci",
     "npm test",
     "npm run test:playwright",
@@ -207,6 +210,11 @@ test("GitHub CI workflow verifies the Node-RED package release contract", () => 
   ]) {
     assert.ok(ci.includes(text), `must include ${text}`);
   }
+  assert.doesNotMatch(
+    ci,
+    /node-version:\s*["']?22\b|^\s*-\s+["']?22\b/m,
+    "CI must not target retired Node.js 22",
+  );
 });
 
 test("GitHub publish workflow uses npm trusted publishing", () => {
@@ -218,6 +226,7 @@ test("GitHub publish workflow uses npm trusted publishing", () => {
     "contents: read",
     "id-token: write",
     "actions/setup-node@",
+    "node-version: 24.x",
     "registry-url: https://registry.npmjs.org/",
     "npm ci",
     "npm test",
@@ -228,6 +237,11 @@ test("GitHub publish workflow uses npm trusted publishing", () => {
   ]) {
     assert.ok(publish.includes(text), `must include ${text}`);
   }
+  assert.doesNotMatch(
+    publish,
+    /node-version:\s*["']?22\b/,
+    "publish must not target retired Node.js 22",
+  );
 });
 
 test("Dependabot keeps npm and GitHub Actions dependencies current", () => {
@@ -264,6 +278,15 @@ test("GitHub community templates collect actionable reports", () => {
   ]) {
     assert.ok(bug.includes(text), `must include ${text}`);
   }
+
+  // Version placeholders follow the supported floors and the BullMQ pin.
+  const placeholder = (id) =>
+    bug.match(
+      new RegExp(`id: ${id}\\n(?:[ \\t]+.*\\n)*?[ \\t]+placeholder: "([^"]+)"`),
+    )?.[1];
+  assert.match(placeholder("node-red-version") ?? "", /^5\./);
+  assert.match(placeholder("node-version") ?? "", /^(?:2[4-9]|[3-9]\d)\./);
+  assert.equal(placeholder("bullmq-version"), packageJson.dependencies.bullmq);
 
   for (const text of ["Use case", "Proposed behavior"]) {
     assert.ok(feature.includes(text), `must include ${text}`);
