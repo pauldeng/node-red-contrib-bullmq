@@ -33,12 +33,12 @@
 - `test/postgres-wiring.test.js`: PostgreSQL pool config, backend factory positions, and error categories.
 - `test/integration-postgres.test.js`: opt-in PostgreSQL migrations, custom schema, and close behavior against a container.
 - `test/integration-postgres-tls.test.js`: opt-in PostgreSQL TLS connection and `ssl` object shape.
-- `test/integration-standalone.test.js`: opt-in local Redis/PostgreSQL Node-RED runtime flows, standing command/action coverage, schedulers, delayed jobs, events, and flow producer jobs.
+- `test/integration-standalone.test.js`: opt-in local Redis/PostgreSQL flows on the real Node-RED child-process harness (one child per backend), standing command/action coverage, schedulers, delayed jobs, events, and flow producer jobs.
 - `test/integration-deployment.test.js`: opt-in external Redis/PostgreSQL deployment flow test used by Docker and MemoryDB.
-- `test/integration-harness.test.js`: opt-in integration tests on the real Node-RED child-process harness; so far the manual acknowledgement flow on both backends.
+- `test/integration-harness.test.js`: opt-in tracer on the real Node-RED child-process harness: the manual acknowledgement flow on both backends.
 - `test/helpers/stores.js`: local Redis/PostgreSQL integration fixtures and backend adapters.
 - `test/helpers/node-red.js`: starts a real Node-RED child process; deploys flows through the admin API and records debug, status and deploy events from `/comms`, and logs from the child's stdout and stderr.
-- `test/helpers/flows.js`: flow builders (`flow`, `debug`, `inject`, `catchNode`, `complete`, `check`) for that harness.
+- `test/helpers/flows.js`: flow builders (`flow`, `debug`, `inject`, `httpIn`, `catchNode`, `complete`, `check`) for that harness.
 - `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session. Tests tagged `@smoke` form the ci subset. Every test also writes raw V8 editor coverage to `coverage/editor-raw`.
 - `test/editor-coverage-check.test.js`: proves the editor coverage check fails when collection is off.
 - `test/required-cases.json`: the live test names that must pass per tier; a skip or a missing case fails the tier.

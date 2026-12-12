@@ -48,6 +48,30 @@ function inject(id, payload, wires, topic, extra = {}) {
   return { id, type: "inject", props, once: false, wires: [wires] };
 }
 
+// Dynamic input: `nr.send(id, msg)` POSTs a JSON object to /in/<id> and the flow continues with
+// exactly that object as the message, so a test can send values it computed at run time (a
+// jobId, bull.ackId, msg.cmd). The reply is sent at once, before the flow runs: observe the
+// result through a debug node. Reuse of `id` across tests is safe only with a fresh deploy.
+function httpIn(id, wires) {
+  return [
+    {
+      id,
+      type: "http in",
+      url: `/in/${id}`,
+      method: "post",
+      wires: [[`${id}-reply`, `${id}-msg`]],
+    },
+    { id: `${id}-reply`, type: "http response", statusCode: "204", wires: [] },
+    {
+      id: `${id}-msg`,
+      type: "function",
+      outputs: 1,
+      func: "return msg.payload;",
+      wires: [wires],
+    },
+  ];
+}
+
 function catchNode(id, scope, wires) {
   return { id, type: "catch", scope, uncaught: false, wires: [wires] };
 }
@@ -71,4 +95,12 @@ function check(id, body, wires) {
   };
 }
 
-module.exports = { catchNode, check, complete, debug, flow, inject };
+module.exports = {
+  catchNode,
+  check,
+  complete,
+  debug,
+  flow,
+  httpIn,
+  inject,
+};

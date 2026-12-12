@@ -97,8 +97,8 @@ async function runTier(work) {
   const stages = [
     // Opt-in variables from the calling shell must not change what a stage runs.
     { name: "unit", args: ["npm", "test"], env: { ...OPT_IN_OFF } },
-    // The harness runs Node-RED in a child process. Its own stage proves that the child
-    // writes coverage, independent of the in-process standalone suite.
+    // The harness tracer runs first, on its own: a broken harness fails here, in a few
+    // seconds, before the longer suite starts.
     nodeTest("harness", { ...OPT_IN_OFF, BULLMQ_INTEGRATION: "1" }, [
       "test/integration-harness.test.js",
     ]),

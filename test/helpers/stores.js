@@ -270,7 +270,15 @@ const REDIS_ADAPTER = {
   },
   inspectorQueue(name, store) {
     return new Queue(name, {
-      connection: { host: "127.0.0.1", port: store.port },
+      connection: {
+        host: "127.0.0.1",
+        port: store.port,
+        // A test inspector gives up after about 10 s without Redis, so a lost store
+        // fails the test instead of keeping it (and the teardown) waiting.
+        retryStrategy: (times) => (times > 40 ? null : 250),
+        // A server that keeps the socket open but stops answering fails the command.
+        commandTimeout: 10000,
+      },
     });
   },
 };

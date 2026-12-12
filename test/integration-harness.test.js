@@ -1,6 +1,6 @@
 // Integration tests on the real Node-RED harness (test/helpers/node-red.js): a child process
 // observed through the admin API and /comms. Opt in with BULLMQ_INTEGRATION=1, like
-// test/integration-standalone.test.js, which still runs on node-red-node-test-helper.
+// test/integration-standalone.test.js, which runs on the same harness.
 const assert = require("node:assert/strict");
 const test = require("node:test");
 

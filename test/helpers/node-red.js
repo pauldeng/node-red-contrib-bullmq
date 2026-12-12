@@ -230,6 +230,8 @@ async function startNodeRed({
         editorTheme: { tours: false, projects: { enabled: false } },
         telemetry: { enabled: false },
         functionExternalModules: true,
+        // Debug records carry whole replies (addBulk, Prometheus metrics): do not truncate them.
+        debugMaxLength: 1_000_000,
         logging: { console: { level: "info", metrics: false, audit: false } },
         ...settings,
       })};\n`,
@@ -298,12 +300,12 @@ async function startNodeRed({
     // deploy() cannot mistake it for its own.
     await waitFor("deploy");
 
-    const api = async (method, route, body, headers = {}) => {
+    const api = async (method, route, body, headers = {}, ms = timeoutMs) => {
       const res = await fetch(base + route, {
         method,
         headers: { "content-type": "application/json", ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(ms),
       });
       if (!res.ok) {
         throw new Error(
@@ -353,8 +355,23 @@ async function startNodeRed({
       }
     };
     const inject = (nodeId) => api("POST", `/inject/${nodeId}`);
+    // Sends `msg` (a JSON object) into the flow through the httpIn(id) builder of
+    // test/helpers/flows.js. Resolves when Node-RED has accepted it, not when the flow is done.
+    // `ms`: deadline for the HTTP request (default: the harness timeout).
+    const send = (id, msg, ms) => api("POST", `/in/${id}`, msg, {}, ms);
 
-    return { base, userDir, api, deploy, inject, mark, history, waitFor, stop };
+    return {
+      base,
+      userDir,
+      api,
+      deploy,
+      inject,
+      send,
+      mark,
+      history,
+      waitFor,
+      stop,
+    };
   } catch (err) {
     try {
       await stop();

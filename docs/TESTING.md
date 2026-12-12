@@ -35,7 +35,7 @@ npm run format:check
 
 ## Node-RED Runtime Tests
 
-Use `node-red-node-test-helper` for flow-level tests. Runtime coverage should load actual Node-RED flows for:
+Runtime coverage should run actual Node-RED flows for:
 
 - `bullmq cmd` success and failure paths;
 - `bullmq run` immediate and manual modes;
@@ -60,10 +60,17 @@ and the Docker deployment fixtures; a newer patch is a deliberate change. When
 Docker is not available, its tests are reported as skipped with the reason
 rather than silently omitted.
 
-`test/integration-harness.test.js` runs Node-RED as a real child process
-(`test/helpers/node-red.js`); it has the manual acknowledgement flow so far.
-`stop()` sends SIGTERM and throws if it needed SIGKILL, because V8 coverage is
-lost then. `test/integration-standalone.test.js` still runs Node-RED in process.
+Both files run Node-RED as a real child process (`test/helpers/node-red.js`),
+observed through the admin API and the editor `/comms` websocket. `stop()` sends
+SIGTERM and throws if it needed SIGKILL, because V8 coverage is lost then.
+`test/integration-standalone.test.js` starts one store and one Node-RED child per
+backend for the whole file and deploys a fresh flow per test; only the Redis
+restart case has its own store and child. Dynamic messages (a jobId, a
+`bull.ackId`, a `msg.cmd`) go in through `http in` nodes (`httpIn` in
+`test/helpers/flows.js`, `nr.send(id, msg)`); results come back as debug records,
+status records, Catch nodes, or an inspector Queue. A test that asserts on
+`bullmq events` output first adds probe jobs until the events node reports one,
+because `QueueEvents.waitUntilReady()` resolves before the stream read is live.
 
 Together they verify:
 
@@ -77,10 +84,10 @@ Together they verify:
 - deduplication commands and `bullmq events` delivery;
 - `bullmq flow` parent/child and bulk FlowProducer output;
 - worker and producer recovery after Redis restarts;
-- graceful Node-RED shutdown while a manual job is active;
+- an active manual job is finalized as failed when a redeploy closes its worker node;
 - one-off delayed notification series and cron notification schedulers.
 
-One test is explicitly Redis-only and says so in its name. It belongs to the full tier and skips unless `BULLMQ_INTEGRATION_FULL=1`. It is the restart check: which stops the Redis container, starts a new one on the same host port, and waits on raw ioredis `ready` events. PostgreSQL has no raw client to observe.
+One test is explicitly Redis-only and says so in its name. It belongs to the full tier and skips unless `BULLMQ_INTEGRATION_FULL=1`. It is the restart check: it stops the Redis container, starts a new one on the same host port, waits for the `bullmq cmd` status to go red and green again, and then expects `bullmq run` to process a job added after the restart. PostgreSQL's container has a Docker-assigned port, so the same proof does not parameterize.
 
 ## Playwright
 
