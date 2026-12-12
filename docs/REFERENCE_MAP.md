@@ -31,8 +31,9 @@
 - `test/docker-matrix-contract.test.js`: Docker deployment fixture and runner contract.
 - `test/redis-characterization.test.js`: pins the Redis descriptors and BullMQ options against backend-seam drift.
 - `test/postgres-wiring.test.js`: PostgreSQL pool config, backend factory positions, and error categories.
-- `test/integration-postgres.test.js`: opt-in PostgreSQL migrations, custom schema, and close behavior against a container.
-- `test/integration-postgres-tls.test.js`: opt-in PostgreSQL TLS connection and `ssl` object shape.
+- `test/integration-postgres.test.js`: opt-in PostgreSQL migrations, custom schema, and close behavior against one container, on the real Node-RED child-process harness (one database per test); only the mid-job close test runs the nodes in process, in its own container, because it must skip `bullmq run`'s own close handler.
+- `test/integration-postgres-tls.test.js`: opt-in PostgreSQL verified-TLS round trip and missing-CA failure on the real Node-RED child-process harness (both cases share one database), plus the always-on SNI check of `ssl.servername`.
+- `test/helpers/live.js`: shared fixture, `liveTest` queue, and `through`/`request`/`collect` helpers for the live suites.
 - `test/integration-standalone.test.js`: opt-in local Redis/PostgreSQL flows on the real Node-RED child-process harness (one child per backend), standing command/action coverage, schedulers, delayed jobs, events, and flow producer jobs.
 - `test/integration-deployment.test.js`: opt-in external Redis/PostgreSQL deployment flow test used by Docker and MemoryDB.
 - `test/integration-harness.test.js`: opt-in tracer on the real Node-RED child-process harness: the manual acknowledgement flow on both backends.

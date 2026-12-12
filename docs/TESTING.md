@@ -87,6 +87,16 @@ Together they verify:
 - an active manual job is finalized as failed when a redeploy closes its worker node;
 - one-off delayed notification series and cron notification schedulers.
 
+The two PostgreSQL suites (`BULLMQ_INTEGRATION_POSTGRES=1`, in the full tier) use the same
+harness and the shared helpers in `test/helpers/live.js`. `test/integration-postgres.test.js`
+runs one PostgreSQL container and one Node-RED child, with a fresh database per test; schema
+and migration state are read with a direct `pg` query. `test/integration-postgres-tls.test.js`
+does the same against the TLS fixture image (its TLS cases share one database), passing the password and CA in the deploy body.
+The one exception is "close lets a worker mid-job finish against a healthy database": it
+calls `releaseResource` on the worker directly, because closing `bullmq run` through Node-RED
+first fails the active manual job. It therefore runs the nodes in process (the helper-free
+pattern of `test/shutdown.test.js`) against its own PostgreSQL container, separate from the file's shared one.
+
 One test is explicitly Redis-only and says so in its name. It belongs to the full tier and skips unless `BULLMQ_INTEGRATION_FULL=1`. It is the restart check: it stops the Redis container, starts a new one on the same host port, waits for the `bullmq cmd` status to go red and green again, and then expects `bullmq run` to process a job added after the restart. PostgreSQL's container has a Docker-assigned port, so the same proof does not parameterize.
 
 ## Playwright
