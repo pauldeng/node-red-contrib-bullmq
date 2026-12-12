@@ -26,11 +26,22 @@ The local Redis/PostgreSQL integration suite is opt-in:
 npm run test:integration
 ```
 
-It runs each backend-neutral flow against a temporary local `redis-server`
-(falling back to a temporary Redis container) and a temporary PostgreSQL
-container. When neither backend prerequisite is available, its tests are
-reported as skipped with the reason rather than silently omitted.
-It verifies:
+It sets `BULLMQ_INTEGRATION=1` and runs `test/integration-harness.test.js` and
+`test/integration-standalone.test.js`. Each backend-neutral flow runs against a
+temporary Redis container and a
+temporary PostgreSQL container; Redis runs only in the container, never from a
+local `redis-server`. The images are pinned to exact releases on purpose
+(`redis:8.12.2-alpine`, `postgres:19.0-alpine`), in `test/helpers/stores.js`
+and the Docker deployment fixtures; a newer patch is a deliberate change. When
+Docker is not available, its tests are reported as skipped with the reason
+rather than silently omitted.
+
+`test/integration-harness.test.js` runs Node-RED as a real child process
+(`test/helpers/node-red.js`); it has the manual acknowledgement flow so far.
+`stop()` sends SIGTERM and throws if it needed SIGKILL, because V8 coverage is
+lost then. `test/integration-standalone.test.js` still runs Node-RED in process.
+
+Together they verify:
 
 - `bullmq cmd` add/run behavior;
 - manual `bullmq run` acknowledgement through `bullmq job`;
@@ -45,7 +56,7 @@ It verifies:
 - graceful Node-RED shutdown while a manual job is active;
 - one-off delayed notification series and cron notification schedulers.
 
-One test is explicitly Redis-only and says so in its name: the restart check, which stops and restarts the store process on the same port and waits on raw ioredis `ready` events. The PostgreSQL fixture is a container on a Docker-assigned port with no raw client to observe.
+One test is explicitly Redis-only and says so in its name: the restart check, which stops the Redis container, starts a new one on the same host port, and waits on raw ioredis `ready` events. PostgreSQL has no raw client to observe.
 
 ## Playwright
 

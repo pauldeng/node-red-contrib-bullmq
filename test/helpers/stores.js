@@ -6,11 +6,6 @@
 // rather than quietly skipping.
 
 const { execFile, execFileSync } = require("node:child_process");
-const { once } = require("node:events");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { promisify } = require("node:util");
 
@@ -18,12 +13,12 @@ const { Queue, createPostgresBackend } = require("bullmq");
 const Redis = require("ioredis");
 
 const execFileAsync = promisify(execFile);
-const REDIS_IMAGE = "redis:7.2-alpine";
 
-// The newest PostgreSQL series (18.x). Pinned to the major rather than
-// :latest so a future major bump is a deliberate change with its own test
-// run, not a silent one on someone else's machine.
-const POSTGRES_IMAGE = "postgres:18-alpine";
+// Both images are pinned to an exact release on purpose: a newer patch is a
+// deliberate change with its own test run, not a silent one on someone else's
+// machine. Redis only ever runs in this container, never from a local binary.
+const REDIS_IMAGE = "redis:8.12.2-alpine";
+const POSTGRES_IMAGE = "postgres:19.0-alpine";
 
 function commandAvailable(command, args) {
   try {
@@ -64,53 +59,7 @@ async function waitForRedis(port) {
     }
   }
 
-  throw new Error(`Timed out waiting for redis-server: ${lastError.message}`);
-}
-
-async function startRedis(port = 16400 + Math.floor(Math.random() * 1000)) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bullmq-redis-"));
-  const child = spawn(
-    "redis-server",
-    [
-      "--bind",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--save",
-      "",
-      "--appendonly",
-      "no",
-      "--dir",
-      dir,
-      "--maxmemory-policy",
-      "noeviction",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-
-  try {
-    await waitForRedis(port);
-  } catch (err) {
-    if (child.exitCode === null) {
-      const closed = once(child, "close");
-      child.kill("SIGTERM");
-      await closed;
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-    throw err;
-  }
-
-  return {
-    port,
-    async stop() {
-      if (child.exitCode === null) {
-        const closed = once(child, "close");
-        child.kill("SIGTERM");
-        await closed;
-      }
-      fs.rmSync(dir, { recursive: true, force: true });
-    },
-  };
+  throw new Error(`Timed out waiting for Redis: ${lastError.message}`);
 }
 
 async function startRedisContainer(requestedPort) {
@@ -138,7 +87,8 @@ async function startRedisContainer(requestedPort) {
 
   async function stop() {
     try {
-      await execFileAsync("docker", ["rm", "-f", name]);
+      // -v: the image declares VOLUME /data, so without it every run leaks a volume.
+      await execFileAsync("docker", ["rm", "-f", "-v", name]);
     } catch {
       // best effort after a failed test
     }
@@ -160,12 +110,6 @@ async function startRedisContainer(requestedPort) {
     await stop();
     throw err;
   }
-}
-
-function startRedisStore(port) {
-  return commandAvailable("redis-server", ["--version"])
-    ? startRedis(port)
-    : startRedisContainer(port);
 }
 
 // --- PostgreSQL -------------------------------------------------------------
@@ -305,11 +249,11 @@ async function startPostgres() {
 const REDIS_ADAPTER = {
   name: "redis",
   unavailable() {
-    return commandAvailable("redis-server", ["--version"]) || dockerAvailable()
+    return dockerAvailable()
       ? undefined
-      : "neither redis-server nor Docker is available";
+      : "Docker is not available, and the Redis fixture is a container";
   },
-  start: startRedisStore,
+  start: startRedisContainer,
   queueConfig(id, name, store, extra = {}) {
     return {
       id,

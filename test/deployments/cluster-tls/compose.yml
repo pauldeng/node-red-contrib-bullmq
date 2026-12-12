@@ -1,6 +1,6 @@
 services:
   redis-17002:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     command:
       - redis-server
@@ -11,7 +11,7 @@ services:
       - redis-17002-data:/data
 
   redis-17003:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     command:
       - redis-server
@@ -22,7 +22,7 @@ services:
       - redis-17003-data:/data
 
   cluster-init:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     depends_on:
       - redis-17002

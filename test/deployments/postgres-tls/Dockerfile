@@ -9,17 +9,18 @@
 # legacy builder too.)
 #
 # The right uid is per image variant, verified rather than assumed:
-#   docker run --rm postgres:18-alpine id postgres  -> uid=70(postgres)
-#   docker run --rm postgres:latest id postgres     -> uid=999(postgres)
-# This Dockerfile targets postgres:18-alpine (uid 70), matching the
+#   docker run --rm postgres:19.0-alpine id postgres  -> uid=70(postgres)
+#   docker run --rm postgres:latest id postgres       -> uid=999(postgres)
+# This Dockerfile targets postgres:19.0-alpine (uid 70), matching the
 # unencrypted PostgreSQL fixture's image (test/integration-postgres.test.js).
 # The certificates live in /etc/postgresql/tls, NOT under
-# /var/lib/postgresql. PostgreSQL 18's image declares an anonymous volume over
-# the whole of /var/lib/postgresql (17 declared only
-# /var/lib/postgresql/data), so anything baked into that tree is masked at
+# /var/lib/postgresql. The 19.0 image declares an anonymous volume over the
+# whole of /var/lib/postgresql with PGDATA at /var/lib/postgresql/19/docker
+# (17 and earlier declared only /var/lib/postgresql/data), so anything baked
+# into that tree is masked at
 # runtime -- the server then cannot read ssl_cert_file and refuses to start,
 # which surfaces as a readiness timeout rather than as a missing file.
-FROM postgres:18-alpine
+FROM postgres:19.0-alpine
 
 COPY tls-certs/redis.key /etc/postgresql/tls/server.key
 COPY tls-certs/redis.crt /etc/postgresql/tls/server.crt

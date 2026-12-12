@@ -1,6 +1,6 @@
 services:
   redis:
-    image: ${REDIS_STANDALONE_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_STANDALONE_IMAGE:-redis:8.12.2-alpine}
     command:
       - redis-server
       - --bind

@@ -4,7 +4,7 @@
 # left to a default, unlike the Redis fixtures where auth is a variant.
 services:
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:18-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:19.0-alpine}
     # The image's own recommendation. PostgreSQL puts parallel query and hash
     # join workspace in shared memory, and Docker's 64mb default is small
     # enough to surface as unexplained backend crashes rather than an error
