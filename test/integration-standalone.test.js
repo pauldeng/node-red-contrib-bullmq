@@ -11,6 +11,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 const vm = require("node:vm");
 
@@ -585,6 +586,13 @@ for (const adapter of ADAPTERS) {
               data: { payload: "child payload" },
               opts: { removeOnFail: false },
             },
+            {
+              // A queue that flowopts.queuesOptions does not name: only the config node's
+              // retention applies.
+              name: "child-b",
+              queueName: "flowcasts-b",
+              data: { payload: "second queue" },
+            },
           ],
         },
         flowopts: {
@@ -603,6 +611,10 @@ for (const adapter of ADAPTERS) {
       assert.equal(payload.children[0].job.queueName, "flowcasts");
       assert.equal(payload.children[0].job.opts.removeOnComplete, 25);
       assert.equal(payload.children[0].job.opts.removeOnFail, false);
+      assert.equal(payload.children[1].job.name, "child-b");
+      assert.equal(payload.children[1].job.queueName, "flowcasts-b");
+      assert.equal(payload.children[1].job.opts.removeOnComplete, 100);
+      assert.equal(payload.children[1].job.opts.removeOnFail, 500);
     },
   );
 
@@ -998,30 +1010,79 @@ for (const adapter of ADAPTERS) {
       const $ = scope("bulk");
       await nr.deploy(
         flow(
-          queueNode(adapter, store, $("queue"), "bulkcasts"),
+          // Queue-level retention must reach bulk jobs too: addBulk takes no options argument.
+          queueNode(adapter, store, $("queue"), "bulkcasts", {
+            removeOnFail: "7",
+          }),
           through($, "flow", { type: "bullmq flow", queue: $("queue") }),
         ),
       );
 
+      // No tree is not a bulk add.
+      await assert.rejects(
+        request(nr, $, "flow", { payload: [] }),
+        /at least one flow tree/,
+      );
+
+      // Atomic: the second tree is rejected by BullMQ before anything is written, so the valid
+      // first tree must not exist either. One add() per tree would have created it.
+      await assert.rejects(
+        request(nr, $, "flow", {
+          payload: [
+            { name: "valid", queueName: "bulk-abort", data: {} },
+            {
+              name: "invalid",
+              queueName: "bulk-abort-b",
+              data: {},
+              opts: { deduplication: { id: "d1" } },
+              children: [{ name: "c", queueName: "bulk-abort-c", data: {} }],
+            },
+          ],
+        }),
+        /Deduplication options cannot be used/,
+      );
+      const aborted = adapter.inspectorQueue("bulk-abort", store);
+      try {
+        aborted.on("error", () => {});
+        assert.equal(await aborted.getWaitingCount(), 0);
+      } finally {
+        await aborted.close();
+      }
+
       const added = await request(nr, $, "flow", {
         payload: [
           { name: "one", queueName: "bulk-a", data: { n: 1 } },
-          { name: "two", queueName: "bulk-b", data: { n: 2 } },
+          {
+            name: "two",
+            queueName: "bulk-b",
+            data: { n: 2 },
+            opts: { removeOnFail: 99 },
+            children: [{ name: "two-child", queueName: "bulk-c", data: {} }],
+          },
         ],
       });
       assert.equal(added.payload.length, 2);
+      // Retention applied where absent, the caller's own opts left alone, children too.
+      assert.equal(added.payload[0].job.opts.removeOnFail, 7);
+      assert.equal(added.payload[1].job.queueName, "bulk-b");
+      assert.equal(added.payload[1].job.opts.removeOnFail, 99);
+      assert.equal(added.payload[1].children[0].job.queueName, "bulk-c");
+      assert.equal(added.payload[1].children[0].job.opts.removeOnFail, 7);
 
       // Both queues really got their job, which is what addBulk buys over
       // two separate add() calls. Counted through BullMQ's own API rather
       // than raw Redis keys, so it means the same on either backend.
-      const inspectors = ["bulk-a", "bulk-b"].map((bulkQueue) =>
+      const inspectors = ["bulk-a", "bulk-b", "bulk-c"].map((bulkQueue) =>
         adapter.inspectorQueue(bulkQueue, store),
       );
       try {
         for (const inspector of inspectors) {
           inspector.on("error", () => {});
-          assert.equal(await inspector.getWaitingCount(), 1);
         }
+        // bulk-b holds the parent of a tree: it waits for its child on bulk-c.
+        assert.equal(await inspectors[0].getWaitingCount(), 1);
+        assert.equal(await inspectors[1].getWaitingChildrenCount(), 1);
+        assert.equal(await inspectors[2].getWaitingCount(), 1);
       } finally {
         await Promise.all(inspectors.map((inspector) => inspector.close()));
       }
@@ -2962,3 +3023,388 @@ test(
     }
   },
 );
+
+// The status vocabulary of bull-queue.js (setConnecting, setConnected, setDisconnected), with
+// the colour and shape the editor shows.
+const CONNECTING = { fill: "yellow", shape: "ring", text: "connecting" };
+const CONNECTED = { fill: "green", shape: "dot", text: "connected" };
+const DISCONNECTED = { fill: "red", shape: "ring", text: "disconnected" };
+
+// A node's status records between two cursors, in order, as plain { fill, shape, text } values
+// (never the records themselves). A repeat of the previous status is dropped: PostgreSQL
+// publishes "connected" twice (the readiness promise resolves, then its ready event fires on
+// the next timer tick), and a store that is down emits one error per reconnect attempt.
+const statuses = (nr, id, from, until) =>
+  nr
+    .history(from, until)
+    .filter((rec) => rec.kind === "status" && rec.id === id)
+    .map(({ data: { fill, shape, text } }) => ({ fill, shape, text }))
+    .filter(
+      (now, i, all) => JSON.stringify(now) !== JSON.stringify(all[i - 1]),
+    );
+
+const statusIs = (id, text) => (s, rec) => rec.id === id && s.text === text;
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("status");
+      const nodes = (...extra) =>
+        flow(
+          queueNode(adapter, store, $("queue"), "statuscasts"),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("events"),
+            type: "bullmq events",
+            queue: $("queue"),
+            events: "completed",
+            wires: [[$("events-out")]],
+          },
+          debug($("events-out")),
+          {
+            id: $("flow"),
+            type: "bullmq flow",
+            queue: $("queue"),
+            wires: [[]],
+          },
+          fence($("fence")),
+          ...extra,
+        );
+      const start = nr.mark();
+      await nr.deploy(nodes());
+      await Promise.all(
+        ["cmd", "events", "flow"].map((name) =>
+          nr.waitFor("status", statusIs($(name), "connected"), {
+            after: start,
+          }),
+        ),
+      );
+      // The fence closes the window: a duplicate "connected" (PostgreSQL) lands before it.
+      const settled = await logFence(nr, $("fence"));
+      for (const name of ["cmd", "events", "flow"]) {
+        assert.deepEqual(
+          statuses(nr, $(name), start, settled),
+          [CONNECTING, CONNECTED],
+          name,
+        );
+      }
+
+      // The config node survives a partial deploy and is already connected: the new node must
+      // read that state at once, and the unchanged nodes must hear nothing.
+      const partial = nr.mark();
+      await nr.deploy(
+        nodes(through($, "cmd2", { type: "bullmq cmd", queue: $("queue") })),
+        "nodes",
+      );
+      await nr.waitFor("status", statusIs($("cmd2"), "connected"), {
+        after: partial,
+      });
+      const after = await logFence(nr, $("fence"));
+      assert.deepEqual(statuses(nr, $("cmd2"), partial, after), [CONNECTED]);
+      for (const name of ["cmd", "events", "flow"]) {
+        assert.deepEqual(statuses(nr, $(name), partial, after), [], name);
+      }
+    },
+  );
+}
+
+// Redis-only for the same reason as the restart test above (it stops and starts the store on
+// one port), and in the full tier. Both outage phases run on one deployment, in this order:
+// a partial redeploy during the outage (the config node and its backend survive) removes one
+// bullmq cmd and adds another; then the store comes back. The new node's first status is the
+// outage, not a stale green; the removed node (its reader) hears nothing from the recovery.
+test(
+  "redis only: a node deployed during an outage shows disconnected, a closed node stays silent, and the survivor recovers",
+  {
+    skip:
+      process.env.BULLMQ_INTEGRATION_FULL === "1"
+        ? skipFor(REDIS_ADAPTER)
+        : "set BULLMQ_INTEGRATION_FULL=1 to run (npm run test:full does)",
+    timeout: 60000,
+  },
+  async () => {
+    let redis = await REDIS_ADAPTER.start();
+    let nr;
+    try {
+      nr = await startNodeRed();
+      const $ = scope("outage");
+      const queue = queueNode(REDIS_ADAPTER, redis, $("queue"), "outagecasts");
+      const nodes = (cmd) =>
+        flow(
+          queue,
+          through($, cmd, { type: "bullmq cmd", queue: $("queue") }),
+          fence($("fence")),
+        );
+
+      await nr.deploy(nodes("cmd1"));
+      await nr.waitFor("status", statusIs($("cmd1"), "connected"));
+
+      const port = redis.port;
+      const down = nr.mark();
+      await redis.stop();
+      redis = undefined;
+      await nr.waitFor("status", statusIs($("cmd1"), "disconnected"), {
+        after: down,
+      });
+
+      const partial = nr.mark();
+      await nr.deploy(nodes("cmd2"), "nodes");
+      await nr.waitFor("status", statusIs($("cmd2"), "disconnected"), {
+        after: partial,
+      });
+      // Every reconnect attempt of the down store repeats "disconnected"; the first status
+      // is what matters, and "connected" must never appear.
+      assert.deepEqual(statuses(nr, $("cmd2"), partial), [DISCONNECTED]);
+
+      // Taken before the store starts, so a "connected" can only be the recovery: a store that
+      // is down cannot produce one. Reconnect attempts that fail while the container starts
+      // may add "disconnected" records first, so only the last status is pinned.
+      const deployed = nr.mark();
+      redis = await REDIS_ADAPTER.start(port);
+      await nr.waitFor("status", statusIs($("cmd2"), "connected"), {
+        after: deployed,
+        ms: 20000,
+      });
+      const fenced = await logFence(nr, $("fence"));
+      assert.deepEqual(
+        statuses(nr, $("cmd2"), deployed, fenced).at(-1),
+        CONNECTED,
+      );
+      assert.deepEqual(
+        statuses(nr, $("cmd2"), deployed, fenced).filter(
+          (status) =>
+            status.text !== "disconnected" && status.text !== "connected",
+        ),
+        [],
+        "only disconnected and connected, never a connecting",
+      );
+      assert.deepEqual(statuses(nr, $("cmd1"), deployed, fenced), []);
+    } finally {
+      try {
+        await nr?.stop();
+      } finally {
+        await redis?.stop();
+      }
+    }
+  },
+);
+
+// Redis-only and full tier, like the tests above. flow, run and events each own a connection and
+// an error listener; the config node must add none. With the store gone, each node turns red
+// and logs its own error, and nothing is logged under the config node. Duplicate reports are
+// not counted here: a Redis resource owns several ioredis connections (a Worker has two), each
+// of which reports its own refused connect, so one outage yields several identical lines.
+// "One error per node" is asserted where it is deterministic, on PostgreSQL (terminated
+// sessions, test/integration-postgres.test.js).
+test(
+  "redis only: flow, run and events report a lost store on their own node, and the config node reports none",
+  {
+    skip:
+      process.env.BULLMQ_INTEGRATION_FULL === "1"
+        ? skipFor(REDIS_ADAPTER)
+        : "set BULLMQ_INTEGRATION_FULL=1 to run (npm run test:full does)",
+    timeout: 60000,
+  },
+  async () => {
+    let redis = await REDIS_ADAPTER.start();
+    let nr;
+    try {
+      nr = await startNodeRed();
+      const $ = scope("lost");
+      const owners = {
+        flow: "[bullmq flow:lostflow]",
+        run: "[bullmq run:lostrun]",
+        events: "[bullmq events:lostevents]",
+      };
+      await nr.deploy(
+        flow(
+          queueNode(REDIS_ADAPTER, redis, $("queue"), "lostcasts"),
+          {
+            id: $("flow"),
+            type: "bullmq flow",
+            name: "lostflow",
+            queue: $("queue"),
+            wires: [[]],
+          },
+          {
+            id: $("run"),
+            type: "bullmq run",
+            name: "lostrun",
+            queue: $("queue"),
+            completionMode: "immediate",
+            concurrency: 1,
+            wires: [[]],
+          },
+          {
+            id: $("events"),
+            type: "bullmq events",
+            name: "lostevents",
+            queue: $("queue"),
+            wires: [[]],
+          },
+          fence($("fence")),
+        ),
+      );
+      await Promise.all(
+        Object.keys(owners).map((name) =>
+          nr.waitFor("status", statusIs($(name), "connected")),
+        ),
+      );
+
+      const down = nr.mark();
+      await redis.stop();
+      redis = undefined;
+      await Promise.all(
+        Object.entries(owners).flatMap(([name, owner]) => [
+          nr.waitFor("status", statusIs($(name), "disconnected"), {
+            after: down,
+          }),
+          nr.waitFor("error", (line) => line.includes(owner), { after: down }),
+        ]),
+      );
+      const fenced = await logFence(nr, $("fence"));
+
+      const errors = nr
+        .history(down, fenced)
+        .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+        .map((rec) => rec.data);
+      assert.deepEqual(
+        errors.filter((line) => line.includes("[bullmq-queue-server")),
+        [],
+        "the config node must not log a runtime resource's error",
+      );
+      for (const [name, owner] of Object.entries(owners)) {
+        assert.ok(
+          errors.some((line) => line.includes(owner)),
+          `${name} logs its own error`,
+        );
+        assert.deepEqual(
+          statuses(nr, $(name), down, fenced).at(-1),
+          DISCONNECTED,
+          name,
+        );
+      }
+    } finally {
+      try {
+        await nr?.stop();
+      } finally {
+        await redis?.stop();
+      }
+    }
+  },
+);
+
+// Twelve bullmq cmd nodes on one config node share its one producer connection: the server
+// holds exactly one connection for them (and none for an empty flow), and no per-node backend
+// listener passes the emitter's limit of ten (Node reports that as a MaxListenersExceededWarning
+// on stderr). One is the measured number on both backends: a Queue holds one ioredis client on
+// Redis and one pooled session on PostgreSQL.
+//
+// Two timing facts shape the counts. A PostgreSQL pool closes an idle session after 10 s, and
+// a node that reads "connected" has not necessarily finished its own handshake. So each count
+// is taken right after a command through the nodes, one at a time (never in parallel, which
+// would open a second pooled session): it resets the idle timer and makes every node's
+// connection, if it had its own, really exist. Those counts are one read, asserted directly.
+// Only the empty-flow baseline and the teardown are polled, because the server shows a closed
+// connection a little after Node-RED closes it. The deadline for those (5 s) is shorter than
+// the pool's idle timeout, and a command runs just before the teardown, so a leaked session
+// cannot seem to close on its own.
+async function connectionsReach(adapter, store, expected) {
+  const deadline = AbortSignal.timeout(5000);
+  let count;
+  for (;;) {
+    count = await adapter.connectionCount(store);
+    if (count === expected) {
+      return;
+    }
+    try {
+      // allow-timer: the server shows closed connections only after it notices the close, so
+      // poll its own count every 50 ms until the deadline
+      await delay(50, undefined, { signal: deadline });
+    } catch {
+      throw new Error(
+        `expected ${expected} connections, the server holds ${count}`,
+      );
+    }
+  }
+}
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "twelve bullmq cmd nodes share one producer connection and raise no listener warning",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("shared");
+      const names = (count) =>
+        Array.from({ length: count }, (_, i) => `cmd-${i}`);
+      const nodes = (count) =>
+        flow(
+          // A one-session PostgreSQL pool: Queue's background setQueueMeta write can still hold
+          // the first session when touch() runs, and a larger pool would then open a second one.
+          queueNode(
+            adapter,
+            store,
+            $("queue"),
+            "sharedcasts",
+            adapter.name === "postgres" ? { max: "1" } : {},
+          ),
+          names(count)
+            .map((name) =>
+              through($, name, { type: "bullmq cmd", queue: $("queue") }),
+            )
+            .flat(),
+          fence($("fence")),
+        );
+      // One command per node, in order.
+      const touch = async (count) => {
+        for (const name of names(count)) {
+          await request(nr, $, name, { cmd: "getJobCounts" });
+        }
+      };
+      // Baseline: an empty flow holds no connection of its own.
+      await nr.deploy(flow(fence($("fence"))));
+      await connectionsReach(adapter, store, 0);
+
+      const start = nr.mark();
+      await nr.deploy(nodes(1));
+      await nr.waitFor("status", statusIs($("cmd-0"), "connected"), {
+        after: start,
+      });
+      await touch(1);
+      assert.equal(await adapter.connectionCount(store), 1);
+
+      // A partial deploy: the config node and its connection stay, eleven readers are added.
+      await nr.deploy(nodes(12), "nodes");
+      await Promise.all(
+        names(12).map((name) =>
+          nr.waitFor("status", statusIs($(name), "connected"), {
+            after: start,
+          }),
+        ),
+      );
+      await touch(12);
+      const settled = await logFence(nr, $("fence"));
+      assert.deepEqual(
+        nr
+          .history(start, settled)
+          .filter(
+            (rec) =>
+              rec.kind === "log" &&
+              rec.data.includes("MaxListenersExceededWarning"),
+          )
+          .map((rec) => rec.data),
+        [],
+      );
+      assert.equal(await adapter.connectionCount(store), 1);
+
+      // Removing the flow closes the connection. A command first, so the idle timer starts now.
+      await touch(1);
+      await nr.deploy(flow(fence($("fence"))));
+      await connectionsReach(adapter, store, 0);
+    },
+  );
+}

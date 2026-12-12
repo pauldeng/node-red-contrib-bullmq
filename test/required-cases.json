@@ -34,10 +34,15 @@
     "redis: a scheduled series of notifications reaches the worker",
     "postgres: a scheduled series of notifications reaches the worker",
     "redis: a cron scheduler delivers repeating notifications",
-    "postgres: a cron scheduler delivers repeating notifications"
+    "postgres: a cron scheduler delivers repeating notifications",
+    "redis: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
+    "postgres: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
+    "redis: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
+    "postgres: twelve bullmq cmd nodes share one producer connection and raise no listener warning"
   ],
   "full": [
     "redis only: worker and producer recover after Redis restarts",
+    "redis only: a node deployed during an outage shows disconnected, a closed node stays silent, and the survivor recovers",
     "PostgreSQL backend: manual acknowledgement round-trips a job through the Node-RED nodes",
     "PostgreSQL backend: a redeploy performs no schema change",
     "PostgreSQL backend: migrations off against a never-migrated database reports the actionable schema error and stays usable",
@@ -45,7 +50,10 @@
     "PostgreSQL backend: close lets a worker mid-job finish against a healthy database",
     "PostgreSQL backend: four independently created backends migrate a fresh database exactly once",
     "PostgreSQL backend over verified TLS: a job round-trips through the Node-RED nodes",
-    "PostgreSQL backend over TLS: a missing CA with tlsRejectUnauthorized on fails with a clear certificate error, not a silent plaintext downgrade"
+    "PostgreSQL backend over TLS: a missing CA with tlsRejectUnauthorized on fails with a clear certificate error, not a silent plaintext downgrade",
+    "redis only: flow, run and events report a lost store on their own node, and the config node reports none",
+    "PostgreSQL backend: a bullmq flow deployed alone against an unmigrated schema reports through the config node, once, and not on itself",
+    "PostgreSQL backend: terminated sessions are reported once on each runtime node and never on the config node"
   ],
   "deployments": [
     "single-noauth",

@@ -1,8 +1,16 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
-const { promisify } = require("node:util");
 const test = require("node:test");
+
+// Kept tests carry their reason (GOAL.md section 5) in the comment above each one: K2 a fake
+// forces what a live store cannot (an event order, a rejection with no event, a readiness race,
+// a synchronous construction failure); K3 a contract on the registered surface; K4 an option
+// forwarded to BullMQ; K5 an input rejection before any I/O.
+// Moved to the live suites (test/integration-standalone.test.js): connected, outage, recovery and
+// first status, the closed node, flow retention, addBulk with its atomicity and the empty-array
+// rejection, and the shared producer connection. (test/integration-postgres.test.js): the flow
+// startup latch, the duplicate-failure latch and one error per runtime node.
 
 const registerBullMQNodes = require("../bull-queue");
 const {
@@ -19,10 +27,6 @@ function emitInput(node, msg, send = () => {}) {
   const { promise, resolve } = Promise.withResolvers();
   node.emit("input", msg, send, resolve);
   return promise;
-}
-
-async function emitInputOk(node, msg, send) {
-  assert.ifError(await emitInput(node, msg, send));
 }
 
 function createRED(options = {}) {
@@ -48,6 +52,7 @@ function createRED(options = {}) {
   };
 }
 
+// Keep (K3): contract on the registered node surface.
 test("registers only BullMQ v6 node types", () => {
   const RED = createRED();
 
@@ -63,6 +68,7 @@ test("registers only BullMQ v6 node types", () => {
   ]);
 });
 
+// Keep (K3): contract on the registered node surface.
 test("config node declares credential-backed secret fields", () => {
   const RED = createRED();
 
@@ -76,619 +82,6 @@ test("config node declares credential-backed secret fields", () => {
     "tlsCert",
     "tlsKey",
   ]);
-});
-
-test("bullmq flow reports Redis connection status when FlowProducer is ready", async () => {
-  const statuses = [];
-  let readyCalls = 0;
-  const flowProducer = {
-    async waitUntilReady() {
-      readyCalls += 1;
-    },
-    async close() {},
-    on() {},
-  };
-  const queueConfig = {
-    config: { queueName: "flowcasts" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createFlowProducer() {
-      return flowProducer;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const FlowNode = RED.registered.get("bullmq flow").constructor;
-  const node = {};
-  FlowNode.call(node, { queue: "queue" });
-
-  await tick();
-
-  assert.equal(readyCalls, 1);
-  assert.deepEqual(statuses.at(-2), {
-    fill: "yellow",
-    shape: "ring",
-    text: "connecting",
-  });
-  assert.deepEqual(statuses.at(-1), {
-    fill: "green",
-    shape: "dot",
-    text: "connected",
-  });
-});
-
-test("bullmq flow reports FlowProducer errors on its own node status", async () => {
-  const statuses = [];
-  const errors = [];
-  const flowProducer = new EventEmitter();
-  flowProducer.waitUntilReady = async function waitUntilReady() {};
-  flowProducer.close = async function close() {};
-  const queueConfig = {
-    config: { queueName: "flowcasts" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createFlowProducer() {
-      return flowProducer;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-    error(err) {
-      errors.push(err);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const FlowNode = RED.registered.get("bullmq flow").constructor;
-  FlowNode.call({}, { queue: "queue" });
-  await tick();
-
-  // Exactly one error listener: the flow node owns error reporting, and the
-  // config node's createFlowProducer must not attach a duplicate listener.
-  assert.equal(flowProducer.listenerCount("error"), 1);
-
-  flowProducer.emit("error", new Error("connection lost"));
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-  assert.equal(errors.length, 1, "a single error must be reported once");
-});
-
-test("bullmq flow applies config retention below flow and job overrides", async () => {
-  let addCall;
-  const flowProducer = new EventEmitter();
-  flowProducer.waitUntilReady = async function waitUntilReady() {};
-  flowProducer.close = async function close() {};
-  flowProducer.add = async function add(flow, options) {
-    addCall = { flow, options };
-    return { job: { id: "flow-job", name: flow.name } };
-  };
-  const queueConfig = {
-    config: {
-      queueName: "flowcasts",
-      defaultJobOptions: { removeOnComplete: 1000, removeOnFail: 5000 },
-    },
-    register() {},
-    createFlowProducer() {
-      return flowProducer;
-    },
-    async releaseResource() {},
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({ getNode: () => queueConfig });
-  registerBullMQNodes(RED);
-  const FlowNode = RED.registered.get("bullmq flow").constructor;
-  const node = {};
-  FlowNode.call(node, { queue: "queue" });
-
-  const payload = {
-    name: "parent",
-    queueName: "alpha",
-    data: {},
-    children: [
-      {
-        name: "child",
-        queueName: "beta",
-        data: {},
-        opts: { removeOnFail: false },
-      },
-    ],
-  };
-  const flowopts = {
-    queuesOptions: {
-      alpha: {
-        defaultJobOptions: { removeOnComplete: 25 },
-      },
-    },
-  };
-
-  await emitInputOk(node, { payload, flowopts });
-
-  assert.equal(addCall.flow, payload);
-  assert.deepEqual(addCall.options, {
-    queuesOptions: {
-      alpha: {
-        defaultJobOptions: { removeOnComplete: 25, removeOnFail: 5000 },
-      },
-      beta: {
-        defaultJobOptions: { removeOnComplete: 1000, removeOnFail: 5000 },
-      },
-    },
-  });
-  assert.deepEqual(payload.children[0].opts, { removeOnFail: false });
-});
-
-test("config node createFlowProducer does not attach its own error listener", async () => {
-  const RED = createRED();
-  registerBullMQNodes(RED);
-  const Server = RED.registered.get("bullmq-queue-server").constructor;
-
-  const node = {};
-  Server.call(node, { name: "flowcasts" });
-  // Avoid opening a real Redis connection.
-  node.createConnection = function createConnection() {
-    const connection = new EventEmitter();
-    connection.options = {};
-    return connection;
-  };
-
-  const flowProducer = node.createFlowProducer();
-  try {
-    // The flow node owns error reporting; the shared factory must not add a
-    // second listener that would double-report flow errors.
-    assert.equal(flowProducer.listenerCount("error"), 0);
-  } finally {
-    try {
-      await flowProducer.close();
-    } catch {
-      // best effort test cleanup
-    }
-  }
-});
-
-test("bullmq run reports worker errors on its own node status", () => {
-  const statuses = [];
-  const errors = [];
-  const worker = new EventEmitter();
-  worker.close = async function close() {};
-  const queueConfig = {
-    config: { queueName: "runcasts" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createWorker() {
-      return worker;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-    error(err) {
-      errors.push(err);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const RunNode = RED.registered.get("bullmq run").constructor;
-  RunNode.call({}, { queue: "queue", completionMode: "immediate" });
-
-  assert.equal(worker.listenerCount("error"), 1);
-  worker.emit("error", new Error("worker connection lost"));
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-  assert.equal(errors.length, 1);
-});
-
-test("bullmq events reports QueueEvents errors on its own node status", async () => {
-  const statuses = [];
-  const errors = [];
-  let configNodeReports = 0;
-  const queueEvents = new EventEmitter();
-  queueEvents.waitUntilReady = async function waitUntilReady() {};
-  queueEvents.close = async function close() {};
-  const queueConfig = {
-    config: { queueName: "eventcasts", backend: "postgres" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createQueueEvents() {
-      return queueEvents;
-    },
-    reportBackendFailure() {
-      configNodeReports += 1;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-    error(err) {
-      errors.push(err);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const EventsNode = RED.registered.get("bullmq events").constructor;
-  EventsNode.call({}, { queue: "queue" });
-  await tick();
-
-  assert.equal(queueEvents.listenerCount("error"), 1);
-  queueEvents.emit("error", new Error("events connection lost"));
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-  assert.equal(errors.length, 1);
-  assert.equal(
-    configNodeReports,
-    0,
-    "errors after readiness still belong to the visible runtime node",
-  );
-});
-
-// The config node owns live backend status; bullmq cmd only reads it. This
-// fake stands in for that ownership so the cmd tests cover the mapping and
-// the unsubscribe, while the ownership logic itself is tested directly
-// against a real config node further down.
-function createCmdQueueConfig(initialStatus = "connecting") {
-  const readers = new Set();
-  return {
-    config: { queueName: "cmdcasts" },
-    status: initialStatus,
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    getQueue() {
-      return { getBackend: () => new EventEmitter() };
-    },
-    readBackendStatus(read) {
-      readers.add(read);
-      read(this.status);
-      return () => readers.delete(read);
-    },
-    publish(status) {
-      this.status = status;
-      for (const read of readers) {
-        read(status);
-      }
-    },
-    readerCount() {
-      return readers.size;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-}
-
-test("bullmq cmd mirrors the config node's live backend status", () => {
-  const statuses = [];
-  const queueConfig = createCmdQueueConfig("connecting");
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  RED.registered.get("bullmq cmd").constructor.call({}, { queue: "queue" });
-
-  assert.ok(
-    !statuses.some(
-      (status) => status.fill === "green" && status.text === "configured",
-    ),
-    "must not show a green configured dot while the backend is not connected",
-  );
-  assert.deepEqual(statuses.at(-1), {
-    fill: "yellow",
-    shape: "ring",
-    text: "connecting",
-  });
-
-  queueConfig.publish("connected");
-  assert.deepEqual(statuses.at(-1), {
-    fill: "green",
-    shape: "dot",
-    text: "connected",
-  });
-
-  queueConfig.publish("disconnected");
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-});
-
-test("bullmq cmd deployed against an already-connected backend shows connected at once", () => {
-  const statuses = [];
-  // The case a missed "ready" event would strand on yellow forever.
-  const queueConfig = createCmdQueueConfig("connected");
-  const RED = createRED({
-    getNode: () => queueConfig,
-    status: (status) => statuses.push(status),
-  });
-
-  registerBullMQNodes(RED);
-  RED.registered.get("bullmq cmd").constructor.call({}, { queue: "queue" });
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "green",
-    shape: "dot",
-    text: "connected",
-  });
-});
-
-test("bullmq cmd deployed during an outage shows disconnected, not a stale green", () => {
-  const statuses = [];
-  // waitUntilReady() would resolve instantly here (it is memoized from a
-  // successful connect), so reading the config node's live state is the only
-  // thing that keeps this from painting a false "connected".
-  const queueConfig = createCmdQueueConfig("disconnected");
-  const RED = createRED({
-    getNode: () => queueConfig,
-    status: (status) => statuses.push(status),
-  });
-
-  registerBullMQNodes(RED);
-  RED.registered.get("bullmq cmd").constructor.call({}, { queue: "queue" });
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-  assert.equal(
-    statuses.some((status) => status.text === "connected"),
-    false,
-  );
-});
-
-test("bullmq cmd stops reading the shared status on close", async () => {
-  const queueConfig = createCmdQueueConfig("connecting");
-  const RED = createRED({ getNode: () => queueConfig });
-
-  registerBullMQNodes(RED);
-  const node = {};
-  RED.registered.get("bullmq cmd").constructor.call(node, { queue: "queue" });
-  assert.equal(queueConfig.readerCount(), 1);
-
-  await promisify(node.listeners("close")[0]).call(node, false);
-  assert.equal(
-    queueConfig.readerCount(),
-    0,
-    "a closed node must stop reading, or every redeploy leaks a reader",
-  );
-});
-
-test("bullmq events shows connecting before the connection is ready", async () => {
-  const statuses = [];
-  const released = Promise.withResolvers();
-  const queueEvents = new EventEmitter();
-  queueEvents.waitUntilReady = () => released.promise;
-  queueEvents.close = async function close() {};
-  const queueConfig = {
-    config: { queueName: "eventcasts" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createQueueEvents() {
-      return queueEvents;
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const EventsNode = RED.registered.get("bullmq events").constructor;
-  EventsNode.call({}, { queue: "queue" });
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "yellow",
-    shape: "ring",
-    text: "connecting",
-  });
-
-  released.resolve();
-  await tick();
-  await tick();
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "green",
-    shape: "dot",
-    text: "connected",
-  });
-});
-
-test("postgres flow routes an initial connection failure through the config-node latch", async () => {
-  const statuses = [];
-  const errors = [];
-  const configErrors = [];
-  const flowProducer = new EventEmitter();
-  flowProducer.waitUntilReady = async function waitUntilReady() {
-    throw new Error("connect ECONNREFUSED");
-  };
-  flowProducer.close = async function close() {};
-  const queueConfig = {
-    config: { queueName: "flowcasts", backend: "postgres" },
-    register(node) {
-      node.status({ fill: "grey", shape: "ring", text: "configured" });
-    },
-    createFlowProducer() {
-      return flowProducer;
-    },
-    reportBackendFailure(err) {
-      configErrors.push(String(err));
-    },
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({
-    getNode() {
-      return queueConfig;
-    },
-    status(status) {
-      statuses.push(status);
-    },
-    error(err) {
-      errors.push(String(err));
-    },
-  });
-
-  registerBullMQNodes(RED);
-  const FlowNode = RED.registered.get("bullmq flow").constructor;
-  FlowNode.call({}, { queue: "queue" });
-  await tick();
-
-  assert.deepEqual(statuses.at(-1), {
-    fill: "red",
-    shape: "ring",
-    text: "disconnected",
-  });
-  assert.equal(
-    errors.length,
-    0,
-    "the same startup failure is not reported twice",
-  );
-  assert.equal(
-    configErrors.length,
-    1,
-    "postgres startup failures must use the shared config-node latch",
-  );
-  assert.match(configErrors[0], /ECONNREFUSED/);
-});
-
-test("config node creates and retains the shared producer connection", async () => {
-  const RED = createRED();
-  registerBullMQNodes(RED);
-  const Server = RED.registered.get("bullmq-queue-server").constructor;
-
-  const node = {};
-  Server.call(node, { name: "cmdcasts" });
-  // Avoid opening a real Redis connection.
-  node.createConnection = function createConnection() {
-    const connection = new EventEmitter();
-    connection.options = {};
-    connection.status = "ready";
-    return connection;
-  };
-
-  node.getQueue();
-  const connection = node.producerConnection;
-  try {
-    assert.ok(connection, "producer connection must be created on demand");
-    assert.equal(connection, node.producerConnection);
-    assert.ok(node.queue, "the shared queue must be created with it");
-    // Backend listeners must not grow with the number of readers. That
-    // invariant is what replaced the old listener budget: with no per-node
-    // accumulation there is nothing to raise a ceiling for. BullMQ keeps its
-    // own error/close listeners here too, so compare counts rather than
-    // asserting an absolute number.
-    const backend = node.queue.getBackend();
-    const before = ["ready", "error", "close"].map((event) =>
-      backend.listenerCount(event),
-    );
-    node.readBackendStatus(() => {});
-    node.readBackendStatus(() => {});
-    node.readBackendStatus(() => {});
-    assert.deepEqual(
-      ["ready", "error", "close"].map((event) => backend.listenerCount(event)),
-      before,
-      "readers must not each attach to the backend",
-    );
-    assert.equal(node.producerConnection, connection);
-  } finally {
-    try {
-      await node.queue.close();
-    } catch (err) {
-      // best-effort cleanup
-    }
-  }
-});
-
-test("config node createWorker does not attach its own error listener", async () => {
-  const RED = createRED();
-  registerBullMQNodes(RED);
-  const Server = RED.registered.get("bullmq-queue-server").constructor;
-
-  const node = {};
-  Server.call(node, { name: "runcasts" });
-  node.createConnection = function createConnection() {
-    const connection = new EventEmitter();
-    connection.options = {};
-    connection.status = "ready";
-    return connection;
-  };
-
-  // autorun:false keeps the worker from starting its Redis polling loop.
-  const worker = node.createWorker(async () => {}, { autorun: false });
-  try {
-    assert.equal(worker.listenerCount("error"), 0);
-  } finally {
-    try {
-      await worker.close();
-    } catch {
-      // best effort test cleanup
-    }
-  }
 });
 
 function constructRunNode(config, backend) {
@@ -724,11 +117,13 @@ function constructRunNode(config, backend) {
   return { createdOptions, node };
 }
 
+// Keep (K4): the autorun option forwarded to createWorker.
 test("postgres run waits for readiness before starting the worker", () => {
   const options = constructRunNode({}, "postgres").createdOptions[0];
   assert.equal(options.autorun, false);
 });
 
+// Keep (K4): maxStartedAttempts and limiter forwarded to createWorker.
 test("bullmq run applies only a complete positive limiter pair", () => {
   const defaults = constructRunNode({}).createdOptions[0];
   assert.equal(defaults.maxStartedAttempts, 100);
@@ -745,6 +140,7 @@ test("bullmq run applies only a complete positive limiter pair", () => {
   );
 });
 
+// Keep (K5): input rejection that throws in the constructor, before any I/O.
 test("bullmq run rejects invalid concurrency and limiter values", () => {
   const cases = [
     [{ limiterMax: "2", limiterDuration: "" }, /set together/i],
@@ -770,119 +166,7 @@ test("bullmq run rejects invalid concurrency and limiter values", () => {
   }
 });
 
-test("bullmq flow adds an array of trees atomically through addBulk", async () => {
-  const calls = [];
-  const flowProducer = {
-    async waitUntilReady() {},
-    async add(flow, opts) {
-      calls.push({ method: "add", flow, opts });
-      return { job: { id: "1" }, children: [] };
-    },
-    async addBulk(flows) {
-      calls.push({ method: "addBulk", flows });
-      return flows.map((flow, index) => ({
-        job: { id: String(index + 1), queueName: flow.queueName },
-        children: [],
-      }));
-    },
-    on() {},
-  };
-  const queueConfig = {
-    // Queue-level retention must reach bulk jobs too, even though
-    // FlowProducer.addBulk takes no options argument.
-    config: { queueName: "flowcasts", defaultJobOptions: { removeOnFail: 7 } },
-    register() {},
-    createFlowProducer: () => flowProducer,
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({ getNode: () => queueConfig });
-  registerBullMQNodes(RED);
-
-  const node = {};
-  RED.registered.get("bullmq flow").constructor.call(node, { queue: "queue" });
-
-  const outputs = [];
-  const trees = [
-    { name: "a", queueName: "queue-a", data: {} },
-    {
-      name: "b",
-      queueName: "queue-b",
-      data: {},
-      opts: { removeOnFail: 99 },
-      children: [{ name: "b-child", queueName: "queue-c", data: {} }],
-    },
-  ];
-  await emitInputOk(node, { payload: trees }, (msg) => outputs.push(msg));
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "addBulk", "an array must use addBulk");
-  assert.equal(calls[0].flows.length, 2);
-  // Retention applied where absent, caller's own opts left alone, children too.
-  assert.deepEqual(calls[0].flows[0].opts, { removeOnFail: 7 });
-  assert.deepEqual(calls[0].flows[1].opts, { removeOnFail: 99 });
-  assert.deepEqual(calls[0].flows[1].children[0].opts, { removeOnFail: 7 });
-  assert.equal(outputs[0].payload.length, 2);
-  assert.equal(outputs[0].payload[1].job.queueName, "queue-b");
-});
-
-test("bullmq flow rejects an empty array of trees", async () => {
-  const flowProducer = {
-    async waitUntilReady() {},
-    async addBulk() {
-      throw new Error("addBulk must not be called for an empty array");
-    },
-    on() {},
-  };
-  const queueConfig = {
-    config: { queueName: "flowcasts" },
-    register() {},
-    createFlowProducer: () => flowProducer,
-    deregister(node, done) {
-      done();
-    },
-  };
-  const RED = createRED({ getNode: () => queueConfig });
-  registerBullMQNodes(RED);
-
-  const node = {};
-  RED.registered.get("bullmq flow").constructor.call(node, { queue: "queue" });
-
-  const err = await emitInput(node, { payload: [] });
-  assert.match(String(err), /at least one flow tree/);
-});
-
-test("a closed bullmq cmd is never touched by a later status change", async () => {
-  const statuses = [];
-  const queueConfig = createCmdQueueConfig("connecting");
-  const RED = createRED({
-    getNode: () => queueConfig,
-    status: (status) => statuses.push(status),
-  });
-
-  registerBullMQNodes(RED);
-  const node = {};
-  RED.registered.get("bullmq cmd").constructor.call(node, { queue: "queue" });
-  await promisify(node.listeners("close")[0]).call(node, false);
-  const afterClose = statuses.length;
-
-  // The config node keeps living and keeps publishing; a closed reader must
-  // not hear it. Unsubscribing on close makes that structural rather than
-  // something a flag has to remember.
-  queueConfig.publish("connected");
-
-  assert.equal(
-    statuses.length,
-    afterClose,
-    `status must not change after close, saw ${JSON.stringify(statuses.slice(afterClose))}`,
-  );
-  assert.equal(
-    statuses.some((status) => status.text === "connected"),
-    false,
-  );
-});
-
+// Keep (K2): an event order that a live store cannot force (an error before the readiness seed lands).
 test("config node keeps a live event over the memoized readiness promise", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -916,6 +200,7 @@ test("config node keeps a live event over the memoized readiness promise", async
   assert.deepEqual(seen, ["disconnected", "connected"]);
 });
 
+// Keep (K2): a rejection with no event, which only the PostgreSQL bootstrap path produces and no live store can force on demand.
 test("config node reports disconnected when readiness rejects with no event", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -947,6 +232,7 @@ test("config node reports disconnected when readiness rejects with no event", as
   assert.deepEqual(seen, ["disconnected"]);
 });
 
+// Keep (K2): a rejection with no event and an exact one-report count (readiness race).
 test("config node reports why the backend is unavailable, not just that it is", async () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -980,6 +266,7 @@ function buildConfigNode(RED, config) {
   return node;
 }
 
+// Keep (K2): categories (version mismatch, unsupported server, missing pg) that the pinned PostgreSQL container and installed pg cannot produce.
 test("each backend failure category gets its own actionable message", () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -1029,31 +316,7 @@ test("each backend failure category gets its own actionable message", () => {
   );
 });
 
-test("the same backend failure category reported twice yields one node.error", async () => {
-  const errors = [];
-  const RED = createRED({ error: (err) => errors.push(String(err)) });
-  const node = buildConfigNode(RED, { name: "dedupcasts" });
-
-  // Simulates two different resources (e.g. the shared queue via
-  // watchBackend, and bullmq events'/bullmq flow's own waitUntilReady catch)
-  // independently hitting the identical failure on one deploy.
-  const backend = new EventEmitter();
-  backend.waitUntilReady = async () => {
-    throw new SchemaMigrationRequiredError("bullmq");
-  };
-  node.watchBackend(backend);
-  await tick();
-  await tick();
-
-  node.reportBackendFailure(new SchemaMigrationRequiredError("bullmq"));
-
-  assert.equal(
-    errors.length,
-    1,
-    "one deploy must produce one report per distinct failure, not one per resource",
-  );
-});
-
+// Keep (K2): needs two categories in one config node; the live suites can produce only the migration one.
 test("two different backend failure categories both report", () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -1069,6 +332,7 @@ test("two different backend failure categories both report", () => {
   assert.equal(errors.length, 2);
 });
 
+// Keep (K2): same-instance close, unobservable across a Node-RED redeploy that builds a new config node.
 test("a config node's backend failure latch clears on close, so a later deploy reports again", async () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -1096,6 +360,7 @@ test("a config node's backend failure latch clears on close, so a later deploy r
 // for real, with no live database and no mocking of BullMQ's own module
 // loading, so it stands in for "pg missing" too: both throw out of `new
 // Queue/Worker/QueueEvents/FlowProducer(...)` itself.
+// Keep (K2): a synchronous construction failure (plan row); a live store cannot force it.
 test("getQueue reports once and returns null on a synchronous postgres construction failure", () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -1120,6 +385,7 @@ test("getQueue reports once and returns null on a synchronous postgres construct
   assert.equal(errors.length, 1);
 });
 
+// Keep (K2): a synchronous construction failure (plan row); a live store cannot force it.
 test("bullmq run does not crash and shows disconnected on a synchronous postgres construction failure", () => {
   const statuses = [];
   const errors = [];
@@ -1149,6 +415,7 @@ test("bullmq run does not crash and shows disconnected on a synchronous postgres
   });
 });
 
+// Keep (K2): a synchronous construction failure (plan row); a live store cannot force it.
 test("bullmq cmd reports a usable error when the queue could not be built", async () => {
   const queueConfig = {
     config: { queueName: "failcasts" },

@@ -422,6 +422,28 @@ const REDIS_ADAPTER = {
       }),
     );
   },
+  // Client connections the server holds, not counting this one: the producer connection of a
+  // flow is shared, so this count does not grow with the number of bullmq cmd nodes.
+  async connectionCount(store) {
+    const client = new Redis({
+      host: "127.0.0.1",
+      port: store.port,
+      maxRetriesPerRequest: 1,
+      retryStrategy: BOUNDED_RETRY,
+    });
+    client.on("error", () => {});
+    try {
+      const list = await client.client("LIST");
+      return list.split("\n").filter(Boolean).length - 1;
+    } finally {
+      // Closed and awaited, so a later probe never counts this one.
+      try {
+        await client.quit();
+      } catch {
+        client.disconnect();
+      }
+    }
+  },
   inspectorQueue(name, store) {
     return new Queue(name, {
       connection: {
@@ -471,6 +493,20 @@ const POSTGRES_ADAPTER = {
   },
   async eventsObserver(store) {
     return connectedPostgresObserver(postgresClient(store));
+  },
+  // Sessions of the store's database, not counting this one (see the Redis adapter).
+  async connectionCount(store) {
+    const client = postgresClient(store);
+    await client.connect();
+    try {
+      const { rows } = await client.query(
+        "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+        [store.database],
+      );
+      return Number(rows[0].n);
+    } finally {
+      await client.end();
+    }
   },
   inspectorQueue(name, store) {
     return new Queue(

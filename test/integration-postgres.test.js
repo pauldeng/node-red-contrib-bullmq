@@ -82,6 +82,18 @@ function queueNode(store, id, name, extra = {}) {
 
 const status = (id, text) => (s, rec) => rec.id === id && s.text === text;
 
+// bull-queue.js setDisconnected: what the editor shows, colour and shape included.
+const DISCONNECTED = { fill: "red", shape: "ring", text: "disconnected" };
+
+// The last status of node `id` between two cursors, as a plain { fill, shape, text } value.
+function lastStatus(nr, id, from, until) {
+  const { fill, shape, text } = nr
+    .history(from, until)
+    .filter((rec) => rec.kind === "status" && rec.id === id)
+    .at(-1).data;
+  return { fill, shape, text };
+}
+
 // manual run -> bullmq job complete -> debug `job-out`
 function manualAckNodes($, queue) {
   return [
@@ -241,7 +253,7 @@ liveTest(
     // observe the unmigrated schema on its own. A "disconnected" status alone cannot tell a
     // rejected readiness from a synchronous construction failure; that distinction is owned by
     // the "synchronous postgres construction failure" tests in
-    // test/node-red-registration.test.js (lines ~1104 and ~1128).
+    // test/node-red-registration.test.js.
     const marker = "[bullmq-queue-server:migrateoffcasts] ";
     await nr.waitFor("error", (line) => line.includes(marker));
     for (const name of ["cmd", "run", "events", "flow"]) {
@@ -251,6 +263,13 @@ liveTest(
     // earlier log line. The fence closes the window on the log stream, before the failing
     // command below (which logs an error of its own).
     const settled = await logFence(nr, $("fence"));
+    for (const name of ["cmd", "run", "events", "flow"]) {
+      assert.deepEqual(
+        lastStatus(nr, $(name), start, settled),
+        DISCONNECTED,
+        name,
+      );
+    }
     assert.deepEqual(
       nr
         .history(start, settled)
@@ -314,6 +333,166 @@ liveTest(
       /cmd failed: .+/,
       "the add command must fail with an error, not hang silently",
     );
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: a bullmq flow deployed alone against an unmigrated schema reports through the config node, once, and not on itself",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "flowonly");
+    const $ = scope("flowonly");
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "flowonlycasts", { migrate: false }),
+        {
+          id: $("flow"),
+          type: "bullmq flow",
+          name: "flowonly",
+          queue: $("queue"),
+          wires: [[]],
+        },
+        fence($("fence")),
+      ),
+    );
+    await nr.waitFor("status", status($("flow"), "disconnected"), {
+      after: start,
+    });
+    const settled = await logFence(nr, $("fence"));
+    const errors = nr
+      .history(start, settled)
+      .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+      .map((rec) => rec.data);
+    assert.equal(errors.length, 1, errors.join("\n"));
+    assert.ok(
+      errors[0].includes("[bullmq-queue-server:flowonlycasts]"),
+      "the startup failure goes through the config node's latch",
+    );
+    assert.ok(!errors[0].includes("[bullmq flow:"), "not on the flow node");
+    assert.deepEqual(lastStatus(nr, $("flow"), start, settled), DISCONNECTED);
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: terminated sessions are reported once on each runtime node and never on the config node",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "lostsessions");
+    const $ = scope("lostsessions");
+    const owners = {
+      flow: "[bullmq flow:lostflow]",
+      run: "[bullmq run:lostrun]",
+      events: "[bullmq events:lostevents]",
+    };
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "lostsessionscasts", { max: "1" }),
+        {
+          id: $("flow"),
+          type: "bullmq flow",
+          name: "lostflow",
+          queue: $("queue"),
+          wires: [[]],
+        },
+        {
+          id: $("run"),
+          type: "bullmq run",
+          name: "lostrun",
+          queue: $("queue"),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[]],
+        },
+        {
+          id: $("events"),
+          type: "bullmq events",
+          name: "lostevents",
+          queue: $("queue"),
+          wires: [[]],
+        },
+        fence($("fence")),
+      ),
+    );
+    await Promise.all(
+      Object.keys(owners).map((name) =>
+        nr.waitFor("status", status($(name), "connected")),
+      ),
+    );
+
+    // Only the pooled sessions (application_name ''), once they are idle again after the
+    // worker's probes: after LISTEN bullmq_jobs the worker runs has_waiting_job, then next_delay,
+    // on its pooled client (pool max 1 serializes them), and a client that is checked out when it
+    // is terminated bypasses pg-pool's idle listener. So wait for the two LISTEN clients and an
+    // idle pooled session whose last query is next_delay, with no pooled session busy. Pool max
+    // is 1, so each of the three resources has one pooled session, and pg-pool reports an idle
+    // session's loss once. The server is the only place that shows this, so it is polled.
+    let down;
+    await withClient(store, async (client) => {
+      const deadline = AbortSignal.timeout(10000);
+      for (;;) {
+        const { rows } = await client.query(
+          `SELECT count(*) FILTER (WHERE query LIKE '%LISTEN bullmq_%') AS listeners,
+                  count(*) FILTER (WHERE application_name = '') AS pooled,
+                  count(*) FILTER (WHERE application_name = '' AND state <> 'idle') AS busy,
+                  count(*) FILTER (WHERE application_name = '' AND state = 'idle' AND query LIKE '%next_delay%') AS probed
+             FROM pg_stat_activity
+            WHERE datname = $1 AND backend_type = 'client backend' AND pid <> pg_backend_pid()`,
+          [store.database],
+        );
+        const { listeners, pooled, busy, probed } = rows[0];
+        if (
+          Number(listeners) >= 2 &&
+          Number(pooled) >= 3 &&
+          Number(busy) === 0 &&
+          Number(probed) >= 1
+        ) {
+          break;
+        }
+        // allow-timer: no server event says "the sessions are idle", so poll their state every
+        // 50 ms until the deadline
+        await sleep(50, undefined, { signal: deadline });
+      }
+      down = nr.mark();
+      await client.query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND application_name = '' AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+        [store.database],
+      );
+    });
+    await Promise.all(
+      Object.entries(owners).flatMap(([name, owner]) => [
+        nr.waitFor("status", status($(name), "disconnected"), { after: down }),
+        nr.waitFor("error", (line) => line.includes(owner), { after: down }),
+      ]),
+    );
+    const fenced = await logFence(nr, $("fence"));
+    const errors = nr
+      .history(down, fenced)
+      .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+      .map((rec) => rec.data);
+    assert.deepEqual(
+      errors.filter((line) => line.includes("[bullmq-queue-server")),
+      [],
+      "the config node must not log a runtime resource's error",
+    );
+    for (const name of Object.keys(owners)) {
+      assert.deepEqual(
+        lastStatus(nr, $(name), down, fenced),
+        DISCONNECTED,
+        name,
+      );
+    }
+    // One pooled session each, terminated while idle: one pool error, so one line per node. A
+    // second listener on any of them would log twice.
+    for (const [name, owner] of Object.entries(owners)) {
+      assert.equal(
+        errors.filter((line) => line.includes(owner)).length,
+        1,
+        `${name}: ${errors.join("\n")}`,
+      );
+    }
   },
 );
 
