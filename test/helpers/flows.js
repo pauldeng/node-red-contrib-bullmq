@@ -72,6 +72,23 @@ function httpIn(id, wires) {
   ];
 }
 
+// A fence for logFence() in test/helpers/live.js: POST { payload: token } to /in/<id>. The
+// Function node writes the warn-level line "fence:<token>" (never an error line) on stdout and
+// sends the token to a Debug node over /comms, one marker on each stream.
+function fence(id) {
+  return [
+    ...httpIn(id, [`${id}-warn`]),
+    {
+      id: `${id}-warn`,
+      type: "function",
+      outputs: 1,
+      func: 'node.warn("fence:" + msg.payload);\nreturn msg;',
+      wires: [[`${id}-debug`]],
+    },
+    debug(`${id}-debug`),
+  ];
+}
+
 function catchNode(id, scope, wires) {
   return { id, type: "catch", scope, uncaught: false, wires: [wires] };
 }
@@ -100,6 +117,7 @@ module.exports = {
   check,
   complete,
   debug,
+  fence,
   flow,
   httpIn,
   inject,

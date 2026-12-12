@@ -9,67 +9,29 @@
 // per-test prefix, because /comms batches records and a late record of the previous test must
 // never match.
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const { catchNode, debug, flow, httpIn } = require("./helpers/flows");
+const { debug, flow } = require("./helpers/flows");
+const {
+  collect,
+  createLiveSuite,
+  request,
+  scope,
+  through,
+} = require("./helpers/live");
 const { startNodeRed } = require("./helpers/node-red");
 const { ADAPTERS, REDIS_ADAPTER } = require("./helpers/stores");
 
 const enabled = process.env.BULLMQ_INTEGRATION === "1";
 
-// One store and one Node-RED child per backend, started by the first test that needs them and
-// stopped once by the file-level hook below. stop() throws if the child needed SIGKILL.
-const fixtures = new Map();
-
-async function startFixture(adapter) {
-  const store = await adapter.start();
-  try {
-    return { store, nr: await startNodeRed() };
-  } catch (err) {
-    await store.stop();
-    throw err;
-  }
-}
-
-function fixture(adapter) {
-  if (!fixtures.has(adapter.name)) {
-    fixtures.set(adapter.name, startFixture(adapter));
-  }
-  return fixtures.get(adapter.name);
-}
-
-// Each backend tears down on its own, so a stuck one cannot keep the other up.
-test.after(async () => {
-  const errors = [];
-  await Promise.all(
-    [...fixtures.values()].map(async (pending) => {
-      let started;
-      try {
-        started = await pending;
-      } catch {
-        return; // startFixture already cleaned up
-      }
-      // A timed-out body may still run: give it up to 30 s to finish, then stop anyway.
-      await Promise.race([
-        started.busy,
-        once(AbortSignal.timeout(30000), "abort"),
-      ]);
-      try {
-        await started.nr.stop();
-      } catch (err) {
-        errors.push(err);
-      }
-      await started.store.stop();
-    }),
-  );
-  if (errors.length > 0) {
-    throw errors[0];
-  }
-});
+// One store and one Node-RED child per backend (test/helpers/live.js), started by the first
+// test that needs them and stopped once by the file-level hook it registers.
+const { liveTest: sharedLiveTest } = createLiveSuite((adapter) =>
+  adapter.start(),
+);
 
 // Why a backend is not running, rather than a bare boolean: a suite that
 // quietly shrinks to one backend still reports "passed", which is exactly the
@@ -85,31 +47,13 @@ function skipFor(adapter) {
 // shape, the credentials and the inspector Queue all come from the adapter;
 // the bodies are backend-neutral.
 function liveTest(adapter, name, options, body) {
-  test(
+  sharedLiveTest(
+    adapter,
     `${adapter.name}: ${name}`,
-    // Every shared test has a deadline, so a stuck body fails instead of blocking the
-    // next test and the teardown. A test can set its own.
-    { skip: skipFor(adapter), timeout: 60000, ...options },
-    async (t) => {
-      const shared = await fixture(adapter);
-      // node:test reports a timeout while the body can still run. Bodies on one child
-      // form a queue: each is chained to the previous one before any await, so two
-      // bodies never run (and deploy) at the same time, even after several timeouts.
-      const previous = shared.busy;
-      const run = (async () => {
-        await previous?.catch(() => {});
-        // This test already timed out while it waited: do not start it late.
-        t.signal.throwIfAborted();
-        return body({ adapter, store: shared.store, nr: shared.nr });
-      })();
-      shared.busy = run.catch(() => {});
-      await run;
-    },
+    { skip: skipFor(adapter), ...options },
+    (shared) => body({ adapter, ...shared }),
   );
 }
-
-// "-" keeps ids safe inside the http in URL.
-const scope = (prefix) => (name) => `${prefix}-${name}`;
 
 // The config node's credentials travel in the deploy body, never in the flow itself.
 function queueNode(adapter, store, id, name, extra = {}) {
@@ -117,57 +61,6 @@ function queueNode(adapter, store, id, name, extra = {}) {
     ...adapter.queueConfig(id, name, store, extra),
     credentials: adapter.credentials(store).queue,
   };
-}
-
-// `node` driven over HTTP: messages go in through `<name>-in`; the node's output lands in the
-// debug node `<name>-out` and a failure in `<name>-err` (a Catch node scoped to the node).
-function through($, name, node) {
-  return [
-    ...httpIn($(`${name}-in`), [$(name)]),
-    { ...node, id: $(name), wires: [[$(`${name}-out`)]] },
-    debug($(`${name}-out`)),
-    catchNode($(`${name}-catch`), [$(name)], [$(`${name}-err`)]),
-    debug($(`${name}-err`)),
-  ];
-}
-
-let sequence = 0;
-
-// Sends `fields` into `through($, name, ...)` and resolves to the message that came out. A
-// unique topic ties the reply to this call. A failure of the node rejects with its message.
-async function request(nr, $, name, fields, ms = 10000) {
-  const topic = `${name}-${++sequence}`;
-  // The wait starts before the send, so `ms` covers the HTTP request and the reply.
-  const reply = nr.waitFor(
-    "debug",
-    (d) =>
-      d.msg?.topic === topic &&
-      (d.id === $(`${name}-out`) || d.id === $(`${name}-err`)),
-    { ms },
-  );
-  reply.catch(() => {}); // observed below; a failed send must not leave it unhandled
-  await nr.send($(`${name}-in`), { ...fields, topic }, ms);
-  const rec = await reply;
-  if (rec.data.id === $(`${name}-err`)) {
-    throw new Error(`${name} failed: ${rec.data.msg.error?.message}`);
-  }
-  return rec.data.msg;
-}
-
-// The next `count` debug records of node `id`, in order.
-// `ms` is one deadline for all `count` records, not a window for each record.
-async function collect(nr, id, count, { ms = 10000, after } = {}) {
-  const records = [];
-  const deadline = Date.now() + ms;
-  while (records.length < count) {
-    records.push(
-      await nr.waitFor("debug", (d) => d.id === id, {
-        ms: Math.max(1, deadline - Date.now()),
-        after: records.at(-1)?.seq ?? after,
-      }),
-    );
-  }
-  return records;
 }
 
 // The next record of debug node `id` after `previous` (a record), or the first of the deploy.

@@ -14,6 +14,18 @@ const Redis = require("ioredis");
 
 const execFileAsync = promisify(execFile);
 
+// The `pg` driver reads libpq's PG* variables (PGSSLMODE, PGOPTIONS, PGSSLNEGOTIATION, ...) for
+// every setting a client does not give. A live test must get only the fixture's settings, in
+// its fixture clients and in the package under test (in process here; the Node-RED child gets
+// the same env without them, test/helpers/node-red.js). Test processes only.
+for (const name of Object.keys(process.env)) {
+  if (name.startsWith("PG")) delete process.env[name];
+}
+
+// Every PostgreSQL fixture docker call is bounded, so a hung daemon fails the test.
+const DOCKER_TIMEOUT_MS = 30000;
+const DOCKER_PULL_TIMEOUT_MS = 120000; // docker build / pull
+
 // Both images are pinned to an exact release on purpose: a newer patch is a
 // deliberate change with its own test run, not a silent one on someone else's
 // machine. Redis only ever runs in this container, never from a local binary.
@@ -22,7 +34,7 @@ const POSTGRES_IMAGE = "postgres:19.0-alpine";
 
 function commandAvailable(command, args) {
   try {
-    execFileSync(command, args, { stdio: "ignore" });
+    execFileSync(command, args, { stdio: "ignore", timeout: 10000 });
     return true;
   } catch {
     return false;
@@ -68,36 +80,50 @@ async function startRedisContainer(requestedPort) {
     ? `127.0.0.1:${requestedPort}:6379`
     : "127.0.0.1::6379";
 
-  await execFileAsync("docker", [
-    "run",
-    "-d",
-    "--name",
-    name,
-    "-p",
-    publishedPort,
-    REDIS_IMAGE,
-    "redis-server",
-    "--save",
-    "",
-    "--appendonly",
-    "no",
-    "--maxmemory-policy",
-    "noeviction",
-  ]);
-
+  // Declared first (hoisted) so a failed run can clean up what it may have created.
   async function stop() {
     try {
       // -v: the image declares VOLUME /data, so without it every run leaks a volume.
-      await execFileAsync("docker", ["rm", "-f", "-v", name]);
+      await execFileAsync("docker", ["rm", "-f", "-v", name], {
+        timeout: DOCKER_TIMEOUT_MS,
+      });
     } catch {
       // best effort after a failed test
     }
   }
 
   try {
+    await execFileAsync(
+      "docker",
+      [
+        "run",
+        "-d",
+        "--name",
+        name,
+        "-p",
+        publishedPort,
+        REDIS_IMAGE,
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory-policy",
+        "noeviction",
+      ],
+      { timeout: DOCKER_PULL_TIMEOUT_MS }, // may pull the image
+    );
+  } catch (err) {
+    await stop(); // the run may still have created the container
+    throw err; // the original startup error
+  }
+
+  try {
     let port = requestedPort;
     if (!port) {
-      const { stdout } = await execFileAsync("docker", ["port", name, "6379"]);
+      const { stdout } = await execFileAsync("docker", ["port", name, "6379"], {
+        timeout: DOCKER_TIMEOUT_MS,
+      });
       const match = stdout.match(/:(\d+)\s*$/m);
       if (!match) {
         throw new Error(`could not read the published port from: ${stdout}`);
@@ -124,26 +150,31 @@ function postgresClient(postgres) {
     user: postgres.user,
     password: postgres.password,
     database: postgres.database,
+    ssl: false, // plaintext on purpose
   });
 }
 
 async function pgIsReadyOnce(name, user, database) {
   try {
-    await execFileAsync("docker", [
-      "exec",
-      name,
-      "pg_isready",
-      "-h",
-      "127.0.0.1",
-      "-p",
-      "5432",
-      "-U",
-      user,
-      "-d",
-      database,
-      "-t",
-      "2",
-    ]);
+    await execFileAsync(
+      "docker",
+      [
+        "exec",
+        name,
+        "pg_isready",
+        "-h",
+        "127.0.0.1",
+        "-p",
+        "5432",
+        "-U",
+        user,
+        "-d",
+        database,
+        "-t",
+        "2",
+      ],
+      { timeout: 5000 },
+    );
     return true;
   } catch {
     return false;
@@ -185,28 +216,43 @@ async function startPostgres() {
   const password = "bullmqpw";
   const database = "bullmq";
 
-  await execFileAsync("docker", [
-    "run",
-    "-d",
-    "--name",
-    name,
-    "--shm-size",
-    "128mb",
-    "-e",
-    `POSTGRES_PASSWORD=${password}`,
-    "-e",
-    `POSTGRES_USER=${user}`,
-    "-e",
-    `POSTGRES_DB=${database}`,
-    // Let Docker choose the host port and then read back the mapping it
-    // published. Picking a random port ourselves races anything else on the
-    // machine -- a parallel run, or an unrelated local service -- and the
-    // container owns the listener until we ask, so there is no window between
-    // probing a port and binding it.
-    "-p",
-    "127.0.0.1::5432",
-    POSTGRES_IMAGE,
-  ]);
+  try {
+    await execFileAsync(
+      "docker",
+      [
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--shm-size",
+        "128mb",
+        // Name only: the value travels in the child's environment, so an execFile error message
+        // (which prints the arguments) cannot contain it.
+        "-e",
+        "POSTGRES_PASSWORD",
+        "-e",
+        `POSTGRES_USER=${user}`,
+        "-e",
+        `POSTGRES_DB=${database}`,
+        // Let Docker choose the host port and then read back the mapping it
+        // published. Picking a random port ourselves races anything else on the
+        // machine -- a parallel run, or an unrelated local service -- and the
+        // container owns the listener until we ask, so there is no window between
+        // probing a port and binding it.
+        "-p",
+        "127.0.0.1::5432",
+        POSTGRES_IMAGE,
+      ],
+      {
+        env: { ...process.env, POSTGRES_PASSWORD: password },
+        timeout: DOCKER_PULL_TIMEOUT_MS, // may pull the image
+      },
+    );
+  } catch (err) {
+    // A failed or timed-out run may still have created the container.
+    await stop();
+    throw err; // the original startup error
+  }
 
   // -v removes the anonymous volume the postgres image declares for its
   // data directory. Without it every run leaks one, and enough runs fill
@@ -214,7 +260,9 @@ async function startPostgres() {
   // on device", not as anything resembling a test problem.
   async function stop() {
     try {
-      await execFileAsync("docker", ["rm", "-f", "-v", name]);
+      await execFileAsync("docker", ["rm", "-f", "-v", name], {
+        timeout: DOCKER_TIMEOUT_MS,
+      });
     } catch {
       // best effort after a failed test
     }
@@ -222,7 +270,9 @@ async function startPostgres() {
 
   let port;
   try {
-    const { stdout } = await execFileAsync("docker", ["port", name, "5432"]);
+    const { stdout } = await execFileAsync("docker", ["port", name, "5432"], {
+      timeout: DOCKER_TIMEOUT_MS,
+    });
     // e.g. "127.0.0.1:49154" (possibly several lines, one per family)
     const match = stdout.match(/:(\d+)\s*$/m);
     if (!match) {
@@ -348,5 +398,6 @@ module.exports = {
   dockerAvailable,
   postgresClient,
   startPostgres,
+  waitForPostgresReady,
   waitForRedis,
 };

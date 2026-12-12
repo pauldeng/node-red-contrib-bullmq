@@ -16,6 +16,7 @@ const { createInterface } = require("node:readline");
 const { mkdtemp, rm, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { stripVTControlCharacters } = require("node:util");
 
 const PACKAGE_DIR = path.resolve(__dirname, "..", "..");
 
@@ -233,6 +234,9 @@ async function startNodeRed({
         // Debug records carry whole replies (addBulk, Prometheus metrics): do not truncate them.
         debugMaxLength: 1_000_000,
         logging: { console: { level: "info", metrics: false, audit: false } },
+        // The console logger prints an error object's stack only when verbose: a stack a node
+        // reports must reach the log lines that tests check.
+        verbose: true,
         ...settings,
       })};\n`,
     );
@@ -246,7 +250,9 @@ async function startNodeRed({
         "-s",
         settingsFile,
       ],
-      { stdio: ["ignore", "pipe", "pipe"], env: process.env }, // env inherited: NODE_V8_COVERAGE
+      // env inherited for NODE_V8_COVERAGE, without libpq's PG* variables: the `pg` driver reads
+      // them (an exported PGSSLMODE turns on TLS), and a flow must get only its deployed settings.
+      { stdio: ["ignore", "pipe", "pipe"], env: childEnv() },
     );
     child.on("error", (err) => {
       exited = true; // spawn failed: no "exit" event follows
@@ -269,7 +275,8 @@ async function startNodeRed({
         if (log) {
           console.log(`[node-red] ${line}`);
         }
-        record("log", undefined, line);
+        // Plain text, so a FORCE_COLOR escape before a level or a stack frame cannot hide it.
+        record("log", undefined, stripVTControlCharacters(line));
       });
     }
 
@@ -380,6 +387,12 @@ async function startNodeRed({
     }
     throw err;
   }
+}
+
+function childEnv() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("PG")),
+  );
 }
 
 module.exports = { startNodeRed };

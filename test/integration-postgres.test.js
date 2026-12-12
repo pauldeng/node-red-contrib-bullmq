@@ -1,14 +1,14 @@
-// First live evidence for the PostgreSQL backend (Phase 3 wiring): a real
-// round trip through the Node-RED nodes against a real PostgreSQL container,
-// not against raw BullMQ. Mirrors the shape of
-// test/integration-standalone.test.js's Redis fixtures and its "manual
-// acknowledgement completes a BullMQ job through bullmq job" test.
-
+// Live evidence for the PostgreSQL backend: real round trips through the Node-RED nodes against
+// a real PostgreSQL container, on the real Node-RED harness (test/helpers/node-red.js). One
+// container and one Node-RED child serve the whole file, and every test gets its own database
+// inside that container (so "never migrated" is true per test) and its own flow, with a
+// per-test id prefix.
+//
+// Observation: debug, status and log records, Catch nodes, and direct `pg` queries for schema
+// and migration state. The one exception is the mid-job close test, which runs the nodes in
+// process; see the comment on it.
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+const { EventEmitter, on, once } = require("node:events");
 const { setTimeout: sleep } = require("node:timers/promises");
 const test = require("node:test");
 
@@ -17,19 +17,24 @@ const {
   LATEST_SCHEMA_VERSION,
   SchemaMigrationRequiredError,
 } = require("bullmq");
-const helper = require("node-red-node-test-helper");
-const bullNodes = require("../bull-queue");
+const registerBullMQNodes = require("../bull-queue");
+const { debug, fence, flow } = require("./helpers/flows");
+const {
+  SETUP_MS,
+  createLiveSuite,
+  logFence,
+  request,
+  scope,
+  setupMessage,
+  through,
+  within,
+} = require("./helpers/live");
 const {
   POSTGRES_ADAPTER,
   dockerAvailable,
   postgresClient,
   startPostgres,
 } = require("./helpers/stores");
-
-// The container harness and the config-node shape are shared with the
-// parameterized suite, so both see the same fixture.
-const postgresQueueConfig = (id, name, postgres, extra) =>
-  POSTGRES_ADAPTER.queueConfig(id, name, postgres, extra);
 
 const enabled = process.env.BULLMQ_INTEGRATION_POSTGRES === "1";
 
@@ -41,248 +46,139 @@ if (!enabled) {
   skipReason = "Docker is not available";
 }
 
-async function waitForInput(node, timeoutMs = 10000) {
-  const [msg] = await once(node, "input", {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return msg;
+const { liveTest } = createLiveSuite(() => startPostgres());
+
+// A new, empty database in the shared container. The returned store points at it, so a config
+// node or inspector Queue built from it never sees another test's schema.
+async function freshStore(store, database) {
+  const admin = postgresClient(store);
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE "${database}"`);
+  } finally {
+    await admin.end();
+  }
+  return { ...store, database };
 }
 
-// node-red-node-test-helper proxies Node.prototype.error (among others) and
-// re-emits every call as "call:error" on the node instance itself, so a
-// node.error(err, msg) inside the node under test surfaces here the same way
-// waitForInput observes node.send(). Bounded like waitForInput: a timeout
-// proves "no error observed within the window", which is exactly what
-// "stays usable" (does not hang) requires -- not "never happens".
-async function waitForNodeError(node, timeoutMs = 10000) {
-  const [call] = await once(node, "call:error", {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return call.args[0];
+// Runs `body` with a connected pg client on the store's database.
+async function withClient(store, body) {
+  const client = postgresClient(store);
+  await client.connect();
+  try {
+    return await body(client);
+  } finally {
+    await client.end();
+  }
 }
 
-// The config node's backend readiness starts "connecting" and settles to
-// "connected"/"disconnected" only after a real round trip to PostgreSQL
-// (schema check or migration), asynchronously and after helper.load() has
-// already resolved -- so tests must wait for it rather than read it right
-// after deploy. Registers the reader before checking status (so an
-// already-settled status is not missed) and defers acting on a
-// synchronously-delivered read until the subscription's own return value is
-// assigned, since readBackendStatus() calls back immediately with the
-// current status.
-function waitForBackendSettled(configNode, timeoutMs = 15000) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      stop();
-      reject(
-        new Error(
-          `Timed out after ${timeoutMs}ms waiting for the backend status to leave "connecting"`,
-        ),
-      );
-    }, timeoutMs);
-    const stop = configNode.readBackendStatus((status) => {
-      if (status === "connecting") {
-        return;
-      }
-      queueMicrotask(() => {
-        clearTimeout(timer);
-        stop();
-        resolve(status);
-      });
-    });
-  });
+// The config node's credentials travel in the deploy body, never in the flow itself.
+function queueNode(store, id, name, extra = {}) {
+  return {
+    ...POSTGRES_ADAPTER.queueConfig(id, name, store, extra),
+    credentials: POSTGRES_ADAPTER.credentials(store).queue,
+  };
 }
 
-// Every ERROR-level node.error/node.warn(...) call recorded by
-// node-red-node-test-helper's log spy since the most recent helper.load().
-function errorLogEntries() {
-  const spy = helper.log();
-  return spy.args
-    .map(([entry]) => entry)
-    .filter((entry) => entry.level === spy.ERROR);
+const status = (id, text) => (s, rec) => rec.id === id && s.text === text;
+
+// manual run -> bullmq job complete -> debug `job-out`
+function manualAckNodes($, queue) {
+  return [
+    ...through($, "cmd", { type: "bullmq cmd", queue }),
+    {
+      id: $("run"),
+      type: "bullmq run",
+      queue,
+      completionMode: "manual",
+      ackTimeout: 300000,
+      concurrency: 1,
+      wires: [[$("complete")]],
+    },
+    {
+      id: $("complete"),
+      type: "bullmq job",
+      action: "complete",
+      wires: [[$("job-out")]],
+    },
+    debug($("job-out")),
+  ];
 }
 
-async function startHelper() {
-  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-bullmq-pg-"));
-  helper.init(require.resolve("node-red"), {
-    userDir,
-    flowFile: "flows.json",
-    credentialSecret: false,
-    logging: { console: { level: "fatal" } },
-  });
-  await helper.startServer();
-  return userDir;
-}
-
-async function stopHelper(userDir) {
-  await helper.unload();
-  await helper.stopServer();
-  fs.rmSync(userDir, { recursive: true, force: true });
-}
-
-test(
+liveTest(
+  "PostgreSQL",
   "PostgreSQL backend: manual acknowledgement round-trips a job through the Node-RED nodes",
   { skip: skipReason },
-  async () => {
-    // The container is started first and released last: startHelper() can throw
-    // (port conflict, mkdtemp failure), and a leaked postgres container is
-    // worse than a failed test. Each teardown gets its own guard so one
-    // failing cannot skip the other.
-    const postgres = await startPostgres();
-    let userDir;
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "manualack");
+    const $ = scope("manual");
+    // No schema field: leaving it unset is what proves BullMQ's own DEFAULT_SCHEMA
+    // ("bullmq") is what migrate actually creates.
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "pgcasts"),
+        manualAckNodes($, $("queue")),
+      ),
+    );
 
-    try {
-      userDir = await startHelper();
-      // No schema field: leaving it unset is what proves BullMQ's own
-      // DEFAULT_SCHEMA ("bullmq") is what migrate actually creates.
-      const flow = [
-        { id: "tab", type: "tab", label: "postgres manual ack" },
-        {
-          id: "queue",
-          type: "bullmq-queue-server",
-          name: "pgcasts",
-          backend: "postgres",
-          address: "127.0.0.1",
-          port: String(postgres.port),
-          database: postgres.database,
-          username: postgres.user,
-        },
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          name: "cmd",
-          queue: "queue",
-          x: 160,
-          y: 120,
-          wires: [["cmd-out"]],
-        },
-        {
-          id: "cmd-out",
-          type: "helper",
-          z: "tab",
-          x: 360,
-          y: 120,
-          wires: [],
-        },
-        {
-          id: "run",
-          type: "bullmq run",
-          z: "tab",
-          name: "postgres worker",
-          queue: "queue",
-          completionMode: "manual",
-          ackTimeout: 300000,
-          concurrency: 1,
-          x: 160,
-          y: 220,
-          wires: [["complete"]],
-        },
-        {
-          id: "complete",
-          type: "bullmq job",
-          z: "tab",
-          name: "complete",
-          action: "complete",
-          x: 360,
-          y: 220,
-          wires: [["job-out"]],
-        },
-        {
-          id: "job-out",
-          type: "helper",
-          z: "tab",
-          x: 560,
-          y: 220,
-          wires: [],
-        },
-      ];
+    // Armed before the add, with its own deadline from the add.
+    const completed = nr.waitFor("debug", (d) => d.id === $("job-out"), {
+      ms: 10000,
+    });
+    completed.catch(() => {});
+    const added = await request(nr, $, "cmd", {
+      cmd: "add",
+      payload: "postgres manual ack payload",
+      jobopts: { removeOnComplete: true },
+    });
+    assert.equal(added.payload.name, "default");
+    assert.equal(
+      (await completed).data.msg.payload,
+      "postgres manual ack payload",
+    );
 
-      await helper.load(bullNodes, flow, {
-        queue: { password: postgres.password },
-      });
-      const cmd = helper.getNode("cmd");
-      const cmdOut = helper.getNode("cmd-out");
-      const jobOut = helper.getNode("job-out");
-
-      const addOutput = waitForInput(cmdOut);
-      const completeOutput = waitForInput(jobOut);
-      cmd.receive({
-        cmd: "add",
-        payload: "postgres manual ack payload",
-        jobopts: { removeOnComplete: true },
-      });
-
-      assert.equal((await addOutput).payload.name, "default");
-      assert.equal(
-        (await completeOutput).payload,
-        "postgres manual ack payload",
+    // Cheapest possible proof that migrate ran and the schema option is honoured: BullMQ's
+    // migrator only issues `CREATE SCHEMA IF NOT EXISTS` for the namespace it was told to
+    // use, defaulting to "bullmq" when the config carries no schema at all -- exactly what
+    // this flow's config node does.
+    await withClient(store, async (client) => {
+      const { rows } = await client.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name = $1",
+        [DEFAULT_SCHEMA],
       );
-
-      // Cheapest possible proof that migrate ran and the schema option is
-      // honoured: BullMQ's migrator only issues `CREATE SCHEMA IF NOT
-      // EXISTS` for the namespace it was told to use, defaulting to
-      // "bullmq" when the config carries no schema at all -- exactly what
-      // this flow's config node does.
-      const client = postgresClient(postgres);
-      await client.connect();
-      try {
-        const { rows } = await client.query(
-          "SELECT schema_name FROM information_schema.schemata WHERE schema_name = $1",
-          [DEFAULT_SCHEMA],
-        );
-        assert.deepEqual(
-          rows.map((row) => row.schema_name),
-          [DEFAULT_SCHEMA],
-          "BullMQ's migrator must have created the default 'bullmq' schema",
-        );
-      } finally {
-        await client.end();
-      }
-    } finally {
-      try {
-        if (userDir) {
-          await stopHelper(userDir);
-        }
-      } finally {
-        await postgres.stop();
-      }
-    }
+      assert.deepEqual(
+        rows.map((row) => row.schema_name),
+        [DEFAULT_SCHEMA],
+        "BullMQ's migrator must have created the default 'bullmq' schema",
+      );
+    });
   },
 );
 
-test(
+liveTest(
+  "PostgreSQL",
   "PostgreSQL backend: a redeploy performs no schema change",
   { skip: skipReason },
-  async () => {
-    const postgres = await startPostgres();
-    let userDir;
-    let client;
-
-    try {
-      userDir = await startHelper();
-      client = postgresClient(postgres);
-      await client.connect();
-
-      const flow = [
-        { id: "tab", type: "tab", label: "postgres redeploy" },
-        postgresQueueConfig("queue", "redeploycasts", postgres),
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "queue",
-          x: 160,
-          y: 120,
-          wires: [[]],
-        },
-      ];
-      const credentials = { queue: { password: postgres.password } };
-
-      async function deployAndReadLedger() {
-        await helper.load(bullNodes, flow, credentials);
-        const status = await waitForBackendSettled(helper.getNode("queue"));
-        assert.equal(status, "connected");
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "redeploy");
+    const $ = scope("redeploy");
+    // A distinct cmd node id per deployment: a status the first deployment publishes late can
+    // never satisfy the second deployment's wait.
+    const deployFlow = (n) => {
+      const $n = scope(`redeploy${n}`);
+      return nr.deploy(
+        flow(
+          queueNode(store, $("queue"), "redeploycasts"),
+          through($n, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        ),
+      );
+    };
+    // The status of the bullmq cmd node mirrors the config node's backend status, which
+    // settles only after a real round trip to PostgreSQL (schema check or migration).
+    async function deployAndReadLedger(n) {
+      await deployFlow(n);
+      await nr.waitFor("status", status(`redeploy${n}-cmd`, "connected"));
+      return withClient(store, async (client) => {
         const { rows } = await client.query(
           `SELECT version, name, applied_at FROM "${DEFAULT_SCHEMA}".migration ORDER BY version`,
         );
@@ -291,445 +187,407 @@ test(
           name: row.name,
           appliedAt: row.applied_at.toISOString(),
         }));
-      }
-
-      const firstDeploy = await deployAndReadLedger();
-      assert.ok(
-        firstDeploy.length > 0,
-        "the first deploy must have recorded at least one applied migration",
-      );
-
-      // Tear the flow down (closes the config node -> closes the queue's
-      // PostgresConnection) and deploy the identical flow again -- a redeploy
-      // in everything but Node-RED's own deploy button.
-      await helper.unload();
-
-      const secondDeploy = await deployAndReadLedger();
-
-      assert.deepEqual(
-        secondDeploy,
-        firstDeploy,
-        "a redeploy must not touch the schema version ledger -- same rows, same applied_at",
-      );
-    } finally {
-      try {
-        if (client) {
-          await client.end();
-        }
-      } finally {
-        try {
-          if (userDir) {
-            await stopHelper(userDir);
-          }
-        } finally {
-          await postgres.stop();
-        }
-      }
+      });
     }
+
+    const firstDeploy = await deployAndReadLedger(1);
+    assert.ok(
+      firstDeploy.length > 0,
+      "the first deploy must have recorded at least one applied migration",
+    );
+
+    // A full deploy closes every node (the config node closes its queue's PostgresConnection)
+    // and starts the identical flow again. Its own "connected" status proves the second
+    // backend really connected before the ledger is read.
+    const secondDeploy = await deployAndReadLedger(2);
+
+    assert.deepEqual(
+      secondDeploy,
+      firstDeploy,
+      "a redeploy must not touch the schema version ledger -- same rows, same applied_at",
+    );
   },
 );
 
-test(
+liveTest(
+  "PostgreSQL",
   "PostgreSQL backend: migrations off against a never-migrated database reports the actionable schema error and stays usable",
   { skip: skipReason },
-  async () => {
-    const postgres = await startPostgres();
-    let userDir;
-
-    try {
-      userDir = await startHelper();
-      const flow = [
-        { id: "tab", type: "tab", label: "postgres migrate off" },
-        postgresQueueConfig("queue", "migrateoffcasts", postgres, {
-          migrate: false,
-        }),
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "migrateoff");
+    const $ = scope("migoff");
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "migrateoffcasts", { migrate: false }),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
         {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "queue",
-          x: 160,
-          y: 120,
-          wires: [["cmd-out"]],
-        },
-        { id: "cmd-out", type: "helper", z: "tab", x: 360, y: 120, wires: [] },
-        {
-          id: "run",
+          id: $("run"),
           type: "bullmq run",
-          z: "tab",
-          queue: "queue",
+          queue: $("queue"),
           completionMode: "immediate",
           concurrency: 1,
-          x: 160,
-          y: 220,
           wires: [[]],
         },
         {
-          id: "events",
+          id: $("events"),
           type: "bullmq events",
-          z: "tab",
-          queue: "queue",
-          x: 160,
-          y: 320,
+          queue: $("queue"),
           wires: [[]],
         },
-        {
-          id: "flow",
-          type: "bullmq flow",
-          z: "tab",
-          queue: "queue",
-          x: 160,
-          y: 420,
-          wires: [[]],
-        },
-      ];
+        { id: $("flow"), type: "bullmq flow", queue: $("queue"), wires: [[]] },
+        fence($("fence")),
+      ),
+    );
 
-      await helper.load(bullNodes, flow, {
-        queue: { password: postgres.password },
-      });
-
-      const configNode = helper.getNode("queue");
-      const status = await waitForBackendSettled(configNode);
-      assert.equal(
-        status,
-        "disconnected",
-        "an unmigrated schema with migrations off must not settle as connected",
-      );
-
-      const cmd = helper.getNode("cmd");
-      const run = helper.getNode("run");
-      const events = helper.getNode("events");
-      const flowNode = helper.getNode("flow");
-      const readiness = await Promise.allSettled([
-        cmd.bullConn.queue.waitUntilReady(),
-        run.worker.waitUntilReady(),
-        events.queueEvents.waitUntilReady(),
-        flowNode.flowProducer.waitUntilReady(),
-      ]);
-      assert.ok(
-        readiness.every((result) => result.status === "rejected"),
-        "all four independently created backends must observe the unmigrated schema",
-      );
-      const errors = errorLogEntries();
-      assert.equal(
-        errors.length,
-        1,
-        "exactly one actionable report, not a stack trace",
-      );
-      assert.equal(errors[0].id, configNode.id);
-      // BullMQ's own real message (built from the exported error class rather
-      // than reproduced by hand) plus this package's actionable suffix. The
-      // suffix is matched on its distinctive part so rewording the sentence
-      // does not require editing a duplicated copy of it here.
-      assert.ok(
-        errors[0].msg.startsWith(
-          new SchemaMigrationRequiredError(DEFAULT_SCHEMA).message,
-        ),
-        `report must carry BullMQ's own message, got: ${errors[0].msg}`,
-      );
-      assert.match(errors[0].msg, /"migrate" property/);
-      assert.doesNotMatch(errors[0].msg, /\n\s+at /, "not a stack trace");
-
-      const client = postgresClient(postgres);
-      await client.connect();
-      try {
-        const { rows } = await client.query(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'migration'",
-          [DEFAULT_SCHEMA],
-        );
-        assert.equal(
-          rows.length,
-          0,
-          "the database must genuinely never have been migrated",
-        );
-      } finally {
-        await client.end();
-      }
-
-      // Stays usable: a later command must settle -- as an error surfaced
-      // through this node's own node.error(err, msg), same as any other
-      // rejected msg.cmd -- rather than hang. Bounded, so this proves
-      // "settled within the window", not "can never hang".
-      cmd.receive({ cmd: "add", payload: "should not hang" });
-      const err = await waitForNodeError(cmd);
-      assert.ok(
-        err,
-        "the add command must fail with an error, not hang silently",
-      );
-    } finally {
-      try {
-        if (userDir) {
-          await stopHelper(userDir);
-        }
-      } finally {
-        await postgres.stop();
-      }
+    // The config node's status (mirrored by cmd) must not settle as connected, and each of
+    // the three other independently created backends (worker, events, flow producer) must
+    // observe the unmigrated schema on its own. A "disconnected" status alone cannot tell a
+    // rejected readiness from a synchronous construction failure; that distinction is owned by
+    // the "synchronous postgres construction failure" tests in
+    // test/node-red-registration.test.js (lines ~1104 and ~1128).
+    const marker = "[bullmq-queue-server:migrateoffcasts] ";
+    await nr.waitFor("error", (line) => line.includes(marker));
+    for (const name of ["cmd", "run", "events", "flow"]) {
+      await nr.waitFor("status", status($(name), "disconnected"));
     }
+    // Status records come over /comms and log lines over stdout, so a status can overtake an
+    // earlier log line. The fence closes the window on the log stream, before the failing
+    // command below (which logs an error of its own).
+    const settled = await logFence(nr, $("fence"));
+    assert.deepEqual(
+      nr
+        .history(start, settled)
+        .filter(
+          (rec) =>
+            rec.kind === "status" &&
+            ["cmd", "run", "events", "flow"].some((n) => rec.id === $(n)) &&
+            rec.data.text === "connected",
+        )
+        .map((rec) => rec.id),
+      [],
+      "no node may report connected against an unmigrated schema",
+    );
+
+    // Every error-level line of the startup window, whatever node it names.
+    const errors = nr
+      .history(start, settled)
+      .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+      .map((rec) => rec.data);
+    assert.equal(
+      errors.length,
+      1,
+      `exactly one actionable report, not a stack trace: ${errors.join("\n")}`,
+    );
+    assert.ok(
+      errors[0].includes(marker),
+      "the report comes from the config node",
+    );
+    // Without the Node-RED console prefix: BullMQ's own real message (built from the exported
+    // error class rather than reproduced by hand) plus this package's actionable suffix. The
+    // suffix is matched on its distinctive part so rewording the sentence does not require
+    // editing a duplicate here.
+    const body = errors[0].slice(errors[0].indexOf(marker) + marker.length);
+    assert.ok(
+      body.startsWith(new SchemaMigrationRequiredError(DEFAULT_SCHEMA).message),
+      `report must start with BullMQ's own message, got: ${body}`,
+    );
+    assert.ok(body.includes('"migrate" property'));
+    assert.ok(
+      !nr.history(start, settled).some((rec) => /^\s+at /.test(rec.data)),
+      "not a stack trace",
+    );
+
+    await withClient(store, async (client) => {
+      const { rows } = await client.query(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'migration'",
+        [DEFAULT_SCHEMA],
+      );
+      assert.equal(
+        rows.length,
+        0,
+        "the database must genuinely never have been migrated",
+      );
+    });
+
+    // Stays usable: a later command must settle -- as an error surfaced through this node's
+    // own node.error(err, msg), same as any other rejected msg.cmd -- rather than hang.
+    // Bounded, so this proves "settled within the window", not "can never hang".
+    await assert.rejects(
+      request(nr, $, "cmd", { cmd: "add", payload: "should not hang" }),
+      /cmd failed: .+/,
+      "the add command must fail with an error, not hang silently",
+    );
   },
 );
 
-test(
+liveTest(
+  "PostgreSQL",
   "PostgreSQL backend: a custom schema is used end to end, and a blank schema still defaults to bullmq",
   { skip: skipReason },
-  async () => {
-    // migrator.js runs `CREATE SCHEMA IF NOT EXISTS` for whatever schema it is
-    // told, so a custom schema is a config value against one plain container --
-    // no dedicated fixture needed. Both halves share the one container to keep
-    // this to a single docker run.
-    const postgres = await startPostgres();
-    let userDir;
+  async ({ store: shared, nr }) => {
+    // migrator.js runs `CREATE SCHEMA IF NOT EXISTS` for whatever schema it is told, so a
+    // custom schema is a config value against one plain database -- no dedicated fixture
+    // needed. Both halves share the one database.
+    const store = await freshStore(shared, "schemas");
 
-    try {
-      userDir = await startHelper();
-
-      // Half 1: a custom schema, used end to end -- the job itself must land
-      // in that schema's `job` table, not just the schema existing.
-      const customSchema = "custom_ns";
-      const customFlow = [
-        { id: "tab", type: "tab", label: "postgres custom schema" },
-        postgresQueueConfig("queue", "customschemacasts", postgres, {
+    // Half 1: a custom schema, used end to end -- the job itself must land in that schema's
+    // `job` table, not just the schema existing.
+    const customSchema = "custom_ns";
+    const $ = scope("custom");
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "customschemacasts", {
           schema: customSchema,
         }),
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "queue",
-          x: 160,
-          y: 120,
-          wires: [["cmd-out"]],
-        },
-        { id: "cmd-out", type: "helper", z: "tab", x: 360, y: 120, wires: [] },
-        {
-          id: "run",
-          type: "bullmq run",
-          z: "tab",
-          queue: "queue",
-          completionMode: "manual",
-          ackTimeout: 300000,
-          concurrency: 1,
-          x: 160,
-          y: 220,
-          wires: [["complete"]],
-        },
-        {
-          id: "complete",
-          type: "bullmq job",
-          z: "tab",
-          action: "complete",
-          x: 360,
-          y: 220,
-          wires: [["job-out"]],
-        },
-        { id: "job-out", type: "helper", z: "tab", x: 560, y: 220, wires: [] },
-      ];
+        manualAckNodes($, $("queue")),
+      ),
+    );
+    const completed = nr.waitFor("debug", (d) => d.id === $("job-out"), {
+      ms: 10000,
+    });
+    completed.catch(() => {});
+    // No removeOnComplete: the row must still be there to query after completion.
+    const added = await request(nr, $, "cmd", {
+      cmd: "add",
+      payload: "custom schema payload",
+    });
+    const jobId = added.payload.id;
+    assert.equal((await completed).data.msg.payload, "custom schema payload");
 
-      await helper.load(bullNodes, customFlow, {
-        queue: { password: postgres.password },
-      });
+    // Closing every node drains the worker, so the job row has reached "completed".
+    await nr.deploy(flow());
 
-      const cmd = helper.getNode("cmd");
-      const addOutput = waitForInput(helper.getNode("cmd-out"));
-      const completeOutput = waitForInput(helper.getNode("job-out"));
-      cmd.receive({
+    await withClient(store, async (client) => {
+      const { rows: customRows } = await client.query(
+        `SELECT queue, state, data FROM "${customSchema}".job WHERE id = $1`,
+        [jobId],
+      );
+      assert.equal(
+        customRows.length,
+        1,
+        "the completed job must be a real row in the custom schema's job table",
+      );
+      assert.equal(customRows[0].queue, "customschemacasts");
+      assert.equal(customRows[0].state, "completed");
+      assert.equal(customRows[0].data.payload, "custom schema payload");
+
+      // Half 2: no schema field at all -- must default to "bullmq", and the job must land
+      // there too, not merely a schema of that name existing.
+      const $b = scope("blank");
+      await nr.deploy(
+        flow(
+          queueNode(store, $b("queue"), "blankschemacasts"),
+          through($b, "cmd", { type: "bullmq cmd", queue: $b("queue") }),
+        ),
+      );
+      const blank = await request(nr, $b, "cmd", {
         cmd: "add",
-        payload: "custom schema payload",
-        // No removeOnComplete: the row must still be there to query after
-        // completion.
+        payload: "blank schema payload",
+        jobopts: { removeOnComplete: true },
       });
-      const jobId = (await addOutput).payload.id;
-      assert.equal((await completeOutput).payload, "custom schema payload");
-
-      await helper.unload();
-
-      const client = postgresClient(postgres);
-      await client.connect();
-      try {
-        const { rows: customRows } = await client.query(
-          `SELECT queue, state, data FROM "${customSchema}".job WHERE id = $1`,
-          [jobId],
-        );
-        assert.equal(
-          customRows.length,
-          1,
-          "the completed job must be a real row in the custom schema's job table",
-        );
-        assert.equal(customRows[0].queue, "customschemacasts");
-        assert.equal(customRows[0].state, "completed");
-        assert.equal(customRows[0].data.payload, "custom schema payload");
-
-        // Half 2: no schema field at all -- must default to "bullmq", and the
-        // job must land there too, not merely a schema of that name existing.
-        const blankSchemaFlow = [
-          { id: "tab", type: "tab", label: "postgres blank schema" },
-          postgresQueueConfig("queue", "blankschemacasts", postgres),
-          {
-            id: "cmd",
-            type: "bullmq cmd",
-            z: "tab",
-            queue: "queue",
-            x: 160,
-            y: 120,
-            wires: [["cmd-out"]],
-          },
-          {
-            id: "cmd-out",
-            type: "helper",
-            z: "tab",
-            x: 360,
-            y: 120,
-            wires: [],
-          },
-        ];
-
-        await helper.load(bullNodes, blankSchemaFlow, {
-          queue: { password: postgres.password },
-        });
-
-        const blankCmd = helper.getNode("cmd");
-        const blankAddOutput = waitForInput(helper.getNode("cmd-out"));
-        blankCmd.receive({
-          cmd: "add",
-          payload: "blank schema payload",
-          jobopts: { removeOnComplete: true },
-        });
-        const blankJobId = (await blankAddOutput).payload.id;
-
-        const { rows: defaultRows } = await client.query(
-          `SELECT queue, data FROM "${DEFAULT_SCHEMA}".job WHERE id = $1`,
-          [blankJobId],
-        );
-        assert.equal(
-          defaultRows.length,
-          1,
-          "a blank schema field must land the job in BullMQ's default schema",
-        );
-        assert.equal(defaultRows[0].queue, "blankschemacasts");
-        assert.equal(defaultRows[0].data.payload, "blank schema payload");
-      } finally {
-        await client.end();
-      }
-    } finally {
-      try {
-        if (userDir) {
-          await stopHelper(userDir);
-        }
-      } finally {
-        await postgres.stop();
-      }
-    }
+      const { rows: defaultRows } = await client.query(
+        `SELECT queue, data FROM "${DEFAULT_SCHEMA}".job WHERE id = $1`,
+        [blank.payload.id],
+      );
+      assert.equal(
+        defaultRows.length,
+        1,
+        "a blank schema field must land the job in BullMQ's default schema",
+      );
+      assert.equal(defaultRows[0].queue, "blankschemacasts");
+      assert.equal(defaultRows[0].data.payload, "blank schema payload");
+    });
   },
 );
+
+// IN PROCESS, deliberately, against the real PostgreSQL container (no Node-RED child, and no
+// Node-RED test-helper package): the test calls releaseResource on the worker directly, which is
+// bull-queue.js's own production close path (releaseResource -> closeResourcePair ->
+// closeResource -> closeBudgetFor). Closing `bullmq run` through Node-RED would run
+// acknowledgements.rejectByRunNode first (the run node's "close" handler), which fails the
+// active manual job on purpose before the drain and so defeats the point. The child harness
+// cannot skip that step. The node constructors are driven with a minimal RED, the same
+// helper-free pattern as test/shutdown.test.js.
+function createRED(server) {
+  const registered = new Map();
+  let nextId = 0;
+  return {
+    registered,
+    nodes: {
+      createNode(node) {
+        Object.setPrototypeOf(node, EventEmitter.prototype);
+        EventEmitter.call(node);
+        node.id = `midjob-node-${++nextId}`;
+        node.status = (s) => node.emit("status-set", s);
+        node.error = (err) => node.emit("error-reported", err);
+        node.send = (msg) => node.emit("sent", msg);
+      },
+      getNode: () => server.current,
+      registerType(type, constructor) {
+        registered.set(type, constructor);
+      },
+    },
+  };
+}
+
+// The config node's backend status starts "connecting" and settles to "connected" or
+// "disconnected" only after a real round trip to PostgreSQL (schema check or migration).
+// readBackendStatus calls back at once with the current value, so read it first and listen
+// only when it has not settled yet.
+async function untilBackendSettled(server, ms = 15000) {
+  const changes = new EventEmitter();
+  let current;
+  const stop = server.readBackendStatus((value) => {
+    current = value;
+    changes.emit("status", value);
+  });
+  try {
+    if (current !== "connecting") {
+      return current;
+    }
+    for await (const [value] of on(changes, "status", {
+      signal: AbortSignal.timeout(ms),
+    })) {
+      if (value !== "connecting") {
+        return value;
+      }
+    }
+  } finally {
+    stop();
+  }
+}
+
+async function invokeClose(node) {
+  const handler = node.listeners("close")[0];
+  assert.ok(handler, "node must register a close handler");
+  const done = once(node, "closed-done", {
+    signal: AbortSignal.timeout(30000),
+  });
+  handler.call(node, false, (err) => node.emit("closed-done", err));
+  const [err] = await done;
+  if (err) {
+    throw err;
+  }
+}
 
 test(
   "PostgreSQL backend: close lets a worker mid-job finish against a healthy database",
-  { skip: skipReason },
+  // Starting its own container is part of this test, so the timeout is the shared setup budget
+  // plus the 60 s body deadline and a 5 s margin, as in test/helpers/live.js.
+  { skip: skipReason, timeout: SETUP_MS + 60000 + 5000 },
   async () => {
-    // The concrete, user-visible proof of the closeBudgetFor fix: a worker
-    // still processing a job when close() is called must be allowed to
-    // drain it, exactly as the Redis path already does for a ready
-    // connection. Before the fix, every postgres resource always took the
-    // fast Redis CLOSE_GRACE_MS (1000ms) budget because it has no companion
-    // ioredis connection. PostgreSQL has no raw force-disconnect handle, so
-    // Node-RED would report close complete while work and sockets remained.
-    //
-    // The bullmq cmd node below is here only to enqueue the job. It is NOT
-    // what makes the budget correct: the budget comes from the worker's own
-    // backend readiness, so a flow with no cmd node at all behaves the same.
-    // That wiring guarantee is pinned deterministically by "config close lets
-    // a connected backend finish a slow graceful close" in
-    // test/shutdown.test.js, which asserts the graceful budget while the
-    // config node has no shared queue; this test owns the end-to-end proof
-    // that a real job on a real database actually drains.
-    const postgres = await startPostgres();
-    let userDir;
-
+    const starting = startPostgres();
+    let container;
     try {
-      userDir = await startHelper();
-      const flow = [
-        { id: "tab", type: "tab", label: "postgres mid-job close" },
-        postgresQueueConfig("queue", "midjobcasts", postgres),
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "queue",
-          wires: [[]],
-        },
-        {
-          id: "run",
-          type: "bullmq run",
-          z: "tab",
-          queue: "queue",
-          completionMode: "manual",
-          ackTimeout: 300000,
-          concurrency: 1,
-          x: 160,
-          y: 220,
-          wires: [["run-out"]],
-        },
-        { id: "run-out", type: "helper", z: "tab", x: 360, y: 220, wires: [] },
-        {
-          // Deliberately not wired downstream of "run": the test decides
-          // exactly when the job finishes, by calling receive() on this
-          // node directly once it wants to simulate the processor completing.
-          id: "complete",
-          type: "bullmq job",
-          z: "tab",
-          action: "complete",
-          x: 360,
-          y: 320,
-          wires: [[]],
-        },
-      ];
-
-      await helper.load(bullNodes, flow, {
-        queue: { password: postgres.password },
+      container = await within(starting, SETUP_MS, setupMessage);
+    } catch (err) {
+      // A container that finishes starting after the deadline must still be removed.
+      try {
+        await (await starting).stop();
+      } catch {
+        // the setup error is the one to report
+      }
+      throw err;
+    }
+    let server;
+    let runNode;
+    try {
+      const holder = {};
+      const RED = createRED(holder);
+      registerBullMQNodes(RED);
+      const construct = (type, config, extra = {}) => {
+        const node = extra;
+        RED.registered.get(type).call(node, config);
+        return node;
+      };
+      // The config node's password is a credential, set where Node-RED would put it.
+      server = construct(
+        "bullmq-queue-server",
+        POSTGRES_ADAPTER.queueConfig("queue", "midjobcasts", container),
+        { credentials: POSTGRES_ADAPTER.credentials(container).queue },
+      );
+      holder.current = server;
+      runNode = construct("bullmq run", {
+        queue: "queue",
+        completionMode: "manual",
+        ackTimeout: 300000,
+        concurrency: 1,
       });
+      const cmd = construct("bullmq cmd", { queue: "queue" });
+      const jobNode = construct("bullmq job", { action: "complete" });
 
-      const configNode = helper.getNode("queue");
       assert.equal(
-        await waitForBackendSettled(configNode),
+        await untilBackendSettled(server),
         "connected",
         "the database is healthy and reachable, so the backend must settle connected",
       );
 
-      const runNode = helper.getNode("run");
-      const complete = helper.getNode("complete");
-      const cmd = helper.getNode("cmd");
-
-      const jobInFlight = waitForInput(helper.getNode("run-out"));
-      cmd.receive({ cmd: "add", payload: "mid-job payload" });
-      const inFlightMsg = await jobInFlight;
-      const jobId = inFlightMsg.bull.jobId;
+      // Both waits are armed together, before the input, and joined so that a timeout of
+      // either one is observed rather than left unhandled.
+      const delivered = Promise.all([
+        once(cmd, "sent", { signal: AbortSignal.timeout(10000) }),
+        once(runNode, "sent", { signal: AbortSignal.timeout(10000) }),
+      ]);
+      delivered.catch(() => {}); // awaited below; a synchronous throw must not leave it dangling
+      cmd.emit(
+        "input",
+        { cmd: "add", payload: "mid-job payload" },
+        (msg) => cmd.emit("sent", msg),
+        () => {},
+      );
+      const [[addMsg], [inFlightMsg]] = await delivered;
+      const jobId = addMsg.payload.id;
+      assert.equal(inFlightMsg.bull.jobId, jobId);
       const ackId = inFlightMsg.bull.ackId;
 
-      // The worker's processor is now genuinely blocked awaiting this
-      // acknowledgement -- the same shape as the measured "processor sleeps
-      // ~3s" scenario, comfortably past CLOSE_GRACE_MS (1000ms) and well
-      // inside the PostgreSQL close budget.
+      // The worker's processor is now genuinely blocked awaiting this acknowledgement -- the
+      // same shape as the measured "processor sleeps ~3s" scenario, comfortably past
+      // CLOSE_GRACE_MS (1000ms) and well inside the PostgreSQL close budget.
       const PROCESSOR_DELAY_MS = 3000;
+      let ackAccepted = false;
       async function completeAfterDelay() {
         await sleep(PROCESSOR_DELAY_MS);
-        complete.receive({
-          cmd: "complete",
-          payload: "mid-job payload",
-          bull: { ackId },
-        });
+        const finished = once(jobNode, "finished");
+        jobNode.emit(
+          "input",
+          { cmd: "complete", payload: "mid-job payload", bull: { ackId } },
+          () => {},
+          (err) => jobNode.emit("finished", err),
+        );
+        const [err] = await finished;
+        assert.equal(err, undefined, "the acknowledgement must be accepted");
+        ackAccepted = true;
       }
       const completion = completeAfterDelay();
+      completion.catch(() => {}); // observed below
 
-      // This is bull-queue.js's own production close path
-      // (releaseResource -> closeResourcePair -> closeResource ->
-      // closeBudgetFor(resource)), invoked directly rather than
-      // through the run node's own "close" handler -- that handler rejects
-      // any pending acknowledgement itself before releasing the resource,
-      // which would fail this job on purpose and defeat the point of the
-      // test.
+      // BullMQ emits "completed" after moveToCompleted resolves, so this listener proves the
+      // job reached its final state before close returned.
+      let completedFired = false;
+      runNode.worker.on("completed", (job) => {
+        completedFired ||= job.id === jobId;
+      });
+
       const releaseStarted = Date.now();
-      await runNode.bullQueue.releaseResource(runNode.worker);
-      await completion;
+      await server.releaseResource(runNode.worker);
+      // Measured the moment release returns, not after the acknowledgement settles.
       const releaseElapsedMs = Date.now() - releaseStarted;
+      assert.ok(
+        ackAccepted,
+        "close must have waited for the acknowledgement, not returned before it",
+      );
+      assert.ok(
+        completedFired,
+        "the worker must have completed the job before close returned",
+      );
+      const finalJob = await server.getQueue().getJob(jobId);
+      assert.equal(
+        await finalJob.getState(),
+        "completed",
+        "the job must complete normally, not be abandoned to the stalled checker",
+      );
+      await completion;
 
       assert.ok(
         releaseElapsedMs > 1500,
@@ -739,128 +597,91 @@ test(
         releaseElapsedMs < 9000,
         `close must settle once the job finishes, not run all the way to the GRACEFUL_CLOSE_MS ceiling (took ${releaseElapsedMs}ms)`,
       );
-
-      const queue = configNode.getQueue();
-      const job = await queue.getJob(jobId);
-      assert.equal(
-        await job.getState(),
-        "completed",
-        "the job must complete normally, not be abandoned to the stalled checker",
-      );
     } finally {
       try {
-        if (userDir) {
-          await stopHelper(userDir);
+        if (runNode?.listeners) {
+          await invokeClose(runNode);
+        }
+        if (server) {
+          await invokeClose(server);
         }
       } finally {
-        await postgres.stop();
+        await container.stop();
       }
     }
   },
 );
 
-test(
+liveTest(
+  "PostgreSQL",
   "PostgreSQL backend: four independently created backends migrate a fresh database exactly once",
   { skip: skipReason },
-  async () => {
-    // createPostgresBackend builds a fresh PostgresConnection per call, so the
-    // queue, worker, events and flow resources each run `migrate` on their own
-    // first waitUntilReady() against a database that has never been migrated.
-    // BullMQ serialises them with a transaction-scoped advisory lock; the
-    // requirement is idempotence across those independent backends, not a
-    // single call. If the lock did not hold, this is where duplicate ledger
-    // rows or a migration error would show up.
-    const postgres = await startPostgres();
-    let userDir;
-
-    try {
-      userDir = await startHelper();
-      const flow = [
-        { id: "tab", type: "tab", label: "postgres concurrent migrate" },
-        postgresQueueConfig("queue", "migraterace", postgres),
+  async ({ store: shared, nr }) => {
+    // createPostgresBackend builds a fresh PostgresConnection per call, so the queue, worker,
+    // events and flow resources each run `migrate` on their own first waitUntilReady()
+    // against a database that has never been migrated. BullMQ serialises them with a
+    // transaction-scoped advisory lock; the requirement is idempotence across those
+    // independent backends, not a single call. If the lock did not hold, this is where
+    // duplicate ledger rows or a migration error would show up.
+    const store = await freshStore(shared, "migraterace");
+    const $ = scope("race");
+    // An empty flow first closes the previous test's nodes, so none of their teardown can
+    // fall inside the startup window checked below.
+    await nr.deploy(flow());
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "migraterace"),
+        { id: $("cmd"), type: "bullmq cmd", queue: $("queue"), wires: [[]] },
         {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "queue",
-          wires: [[]],
-        },
-        {
-          id: "run",
+          id: $("run"),
           type: "bullmq run",
-          z: "tab",
-          queue: "queue",
+          queue: $("queue"),
           completionMode: "immediate",
           concurrency: 1,
           wires: [[]],
         },
         {
-          id: "events",
+          id: $("events"),
           type: "bullmq events",
-          z: "tab",
-          queue: "queue",
+          queue: $("queue"),
           wires: [[]],
         },
-        {
-          id: "flow",
-          type: "bullmq flow",
-          z: "tab",
-          queue: "queue",
-          wires: [[]],
-        },
-      ];
+        { id: $("flow"), type: "bullmq flow", queue: $("queue"), wires: [[]] },
+        fence($("fence")),
+      ),
+    );
 
-      await helper.load(bullNodes, flow, {
-        queue: { password: postgres.password },
-      });
-
-      const configNode = helper.getNode("queue");
-      assert.equal(await waitForBackendSettled(configNode), "connected");
-
-      const readiness = await Promise.allSettled([
-        helper.getNode("cmd").bullConn.queue.waitUntilReady(),
-        helper.getNode("run").worker.waitUntilReady(),
-        helper.getNode("events").queueEvents.waitUntilReady(),
-        helper.getNode("flow").flowProducer.waitUntilReady(),
-      ]);
-      assert.ok(
-        readiness.every((result) => result.status === "fulfilled"),
-        `all four backends must become ready: ${JSON.stringify(
-          readiness.map((r) =>
-            r.status === "rejected" ? String(r.reason) : "ok",
-          ),
-        )}`,
-      );
-      assert.deepEqual(errorLogEntries(), []);
-
-      const client = postgresClient(postgres);
-      await client.connect();
-      try {
-        const { rows } = await client.query(
-          `SELECT version FROM "${DEFAULT_SCHEMA}".migration ORDER BY version`,
-        );
-        const versions = rows.map((row) => Number(row.version));
-        assert.deepEqual(
-          versions,
-          [...new Set(versions)],
-          "a migration must be recorded once, not once per backend that raced for it",
-        );
-        assert.equal(
-          versions.at(-1),
-          LATEST_SCHEMA_VERSION,
-          "the ledger must reach the schema version this BullMQ ships",
-        );
-      } finally {
-        await client.end();
-      }
-    } finally {
-      try {
-        if (userDir) {
-          await stopHelper(userDir);
-        }
-      } finally {
-        await postgres.stop();
-      }
+    // Each node reports connected only after its own backend became ready.
+    for (const name of ["cmd", "run", "events", "flow"]) {
+      await nr.waitFor("status", status($(name), "connected"));
     }
+    // The fence closes the window on the log stream (see logFence).
+    const settled = await logFence(nr, $("fence"));
+    // Every error-level record of the startup window, whatever node it names.
+    assert.deepEqual(
+      nr
+        .history(start, settled)
+        .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+        .map((rec) => rec.data),
+      [],
+    );
+
+    await withClient(store, async (client) => {
+      const { rows } = await client.query(
+        `SELECT version FROM "${DEFAULT_SCHEMA}".migration ORDER BY version`,
+      );
+      const versions = rows.map((row) => Number(row.version));
+      assert.deepEqual(
+        versions,
+        [...new Set(versions)],
+        "a migration must be recorded once, not once per backend that raced for it",
+      );
+      assert.equal(
+        versions.at(-1),
+        LATEST_SCHEMA_VERSION,
+        "the ledger must reach the schema version this BullMQ ships",
+      );
+    });
   },
 );
