@@ -12,10 +12,10 @@ BullMQ v6 job queue nodes for Node-RED, backed by Redis or PostgreSQL. Version 2
 ## Verify
 
 ```sh
-npm test && npm run format:check
+npm test && npm run format:check && npm run lint:md
 ```
 
-Both gate CI on every pull request, so treat them as the floor for any change. Editor changes also need Playwright, and Redis deployment changes need the Docker topology matrix — commands and coverage expectations are in `docs/TESTING.md`.
+All three gate CI on every pull request, so treat them as the floor for any change. Editor changes also need Playwright, and Redis deployment changes need the Docker topology matrix — commands and coverage expectations are in `docs/TESTING.md`.
 
 ## Deeper Reference
 

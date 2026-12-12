@@ -1,0 +1,13 @@
+// Markdown lint for every Markdown file in the repository (npm run lint:md, CI lint job).
+{
+  "gitignore": true,
+  "globs": ["**/*.md", "**/*.MD", "**/*.markdown"],
+  "ignores": ["node_modules/**"],
+  "config": {
+    "default": true,
+    // Prettier owns line wrapping: prose stays one paragraph per line.
+    "MD013": false,
+    // CHANGELOG repeats "Added", "Changed", ... under each version.
+    "MD024": { "siblings_only": true },
+  },
+}

@@ -8,7 +8,7 @@ Constraints that apply to every change live in [RULES.md](RULES.md). This file i
 2. Add or update the smallest failing test.
 3. Run the focused test and confirm the expected failure.
 4. Implement the minimal change.
-5. Run the focused test, then `npm test && npm run format:check`.
+5. Run the focused test, then `npm test && npm run format:check && npm run lint:md`.
 6. Update the README, the node help text, and the relevant `docs/` file when public behavior changes.
 
 ## Connection Changes

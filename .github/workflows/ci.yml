@@ -43,6 +43,9 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Lint Markdown
+        run: npm run lint:md
+
       - name: Validate Node-RED package
         run: npm run validate
 

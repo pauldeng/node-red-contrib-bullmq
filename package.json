@@ -24,6 +24,7 @@
     "test:full": "node scripts/run-tier.js full",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "lint:md": "markdownlint-cli2",
     "validate": "npx --yes node-red-dev validate"
   },
   "dependencies": {
@@ -82,6 +83,7 @@
     "@playwright/test": "1.62.1",
     "bullmq-otel": "2.0.1",
     "c8": "12.0.0",
+    "markdownlint-cli2": "0.24.2",
     "node-red": "5.0.4",
     "pg": "8.23.0",
     "prettier": "3.9.6"

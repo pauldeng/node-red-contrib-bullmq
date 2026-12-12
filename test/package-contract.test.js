@@ -211,11 +211,14 @@ test("GitHub CI workflow verifies the Node-RED package release contract", () => 
     "npm ci",
     "npm run test:ci",
     "npm run format:check",
+    "npm run lint:md",
     "npm audit --omit=dev --audit-level=moderate",
     "npm pack --dry-run",
   ]) {
     assert.ok(ci.includes(text), `must include ${text}`);
   }
+  // A step runs the Markdown lint; a comment that names it does not count.
+  assert.match(ci, /^\s+run: npm run lint:md$/m);
   assert.doesNotMatch(
     ci,
     /cache:\s*npm/,
@@ -285,6 +288,13 @@ test("no workflow has a scheduled trigger", () => {
 test("package scripts expose the fast, ci, and full test tiers", () => {
   const { scripts, devDependencies } = JSON.parse(read("package.json"));
   assert.equal(scripts.test, "node --test test/*.test.js");
+  // Every Markdown file is linted (config: .markdownlint-cli2.jsonc).
+  assert.equal(scripts["lint:md"], "markdownlint-cli2");
+  assert.match(
+    packageJson.devDependencies["markdownlint-cli2"],
+    /^\d+\.\d+\.\d+$/,
+    "markdownlint-cli2 is pinned exactly",
+  );
   assert.equal(scripts["test:ci"], "node scripts/run-tier.js ci");
   assert.equal(scripts["test:full"], "node scripts/run-tier.js full");
   assert.equal(devDependencies.c8, "12.0.0");

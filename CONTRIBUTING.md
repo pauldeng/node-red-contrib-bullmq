@@ -11,10 +11,10 @@ npm ci
 ## Before Opening A Pull Request
 
 ```sh
-npm test && npm run format:check
+npm test && npm run format:check && npm run lint:md
 ```
 
-Both gate CI. Editor changes also need `npm run test:playwright`; Redis deployment changes also need `npm run test:deployments`. See [docs/TESTING.md](docs/TESTING.md) for what each suite covers and how to run the opt-in MemoryDB path.
+All three gate CI. Editor changes also need `npm run test:playwright`; Redis deployment changes also need `npm run test:deployments`. See [docs/TESTING.md](docs/TESTING.md) for what each suite covers and how to run the opt-in MemoryDB path.
 
 ## Rules And Workflow
 

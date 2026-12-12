@@ -29,9 +29,10 @@ Add a live test to a tier by adding its exact name to `test/required-cases.json`
 ```sh
 npm test
 npm run format:check
+npm run lint:md
 ```
 
-`npm test` runs built-in `node:test` suites for package metadata, connection normalization, Job Scheduler commands, command dispatch, editor surface, registration, resource shutdown, async style, telemetry wiring, Docker fixture contracts, docs, and examples. The lifecycle checks live in `test/shutdown.test.js`; bounded-close implementation constraints live in `test/async-style.test.js`. `npm run format:check` runs Prettier. CI gates both on every pull request.
+`npm test` runs built-in `node:test` suites for package metadata, connection normalization, Job Scheduler commands, command dispatch, editor surface, registration, resource shutdown, async style, telemetry wiring, Docker fixture contracts, docs, and examples. The lifecycle checks live in `test/shutdown.test.js`; bounded-close implementation constraints live in `test/async-style.test.js`. `npm run format:check` runs Prettier, and `npm run lint:md` runs markdownlint-cli2 on every Markdown file (config: `.markdownlint-cli2.jsonc`). CI gates all three on every pull request.
 
 ## Node-RED Runtime Tests
 

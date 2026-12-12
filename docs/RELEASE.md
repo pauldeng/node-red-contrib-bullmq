@@ -25,6 +25,7 @@ used here only for the one-time first publish.)
 npm ci
 npm run test:full                         # all tiers: unit, live Docker, editor, coverage (the publish workflow runs test:ci)
 npm run format:check                      # prettier gate
+npm run lint:md                           # markdown lint gate
 npm run validate                          # Node-RED scorecard preflight (node-red-dev)
 npm audit --omit=dev --audit-level=moderate
 npm pack --dry-run                        # confirm the tarball is clean
@@ -96,10 +97,12 @@ On npmjs.com -> the package -> Settings -> Trusted Publisher:
 For every release after the first:
 
 1. Bump the version and tag it (a signed tag is recommended):
+
    ```sh
    npm version <patch|minor|major>
    git push --follow-tags
    ```
+
 2. Create a **GitHub Release** for the new tag. Publishing the `release` triggers `.github/workflows/publish.yml`.
 3. Approve the `release` environment deployment when prompted.
 4. The workflow publishes to npm over OIDC with provenance - no token needed.

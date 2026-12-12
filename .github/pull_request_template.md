@@ -1,3 +1,5 @@
+<!-- markdownlint-disable-file MD041 -- GitHub inserts this template into the pull request body, under its own title. -->
+
 ## Summary
 
 Describe the change and the affected Node-RED nodes or docs.
