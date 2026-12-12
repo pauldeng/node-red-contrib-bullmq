@@ -2,8 +2,6 @@ name: Scorecard
 
 on:
   branch_protection_rule:
-  schedule:
-    - cron: "20 4 * * 1" # weekly, Monday 04:20 UTC
   push:
     branches:
       - master

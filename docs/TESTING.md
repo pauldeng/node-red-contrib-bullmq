@@ -1,5 +1,29 @@
 # Testing
 
+## Test Tiers
+
+There are three tiers.
+
+| Command             | Runs                                                                                                                                                      | Time budget                          |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `npm test`          | Unit and contract tests. No Docker, no browser.                                                                                                           | seconds                              |
+| `npm run test:ci`   | `npm test`, the live Redis and PostgreSQL integration suites (without the Redis restart case), the Playwright `@smoke` tests, and coverage.               | the whole CI workflow stays <= 8 min |
+| `npm run test:full` | Everything in ci, plus the Redis restart case, the two PostgreSQL suites, the full Playwright suite, the Docker topology matrix, and one combined report. | none                                 |
+
+`npm run test:ci` and `npm run test:full` both call `scripts/run-tier.js`. CI runs `test:ci`. There are no scheduled CI jobs.
+
+A tier fails in three cases besides a failing test:
+
+- **Manifest.** `test/required-cases.json` lists the live test names each tier must pass. A skipped case is a failure, and so is a missing case. This is how "Docker is not available" fails a tier: the live tests would skip. The Docker matrix is checked per deployment.
+- **Runtime coverage contributors.** Each stage runs with `NODE_V8_COVERAGE` pointing at one fresh directory. After a stage, at least one new file there must mention `bull-queue.js`. A stage that ran without coverage fails the tier.
+- **Editor coverage.** `scripts/check-editor-coverage.js` must find the report and all six `<script type="text/javascript">` bodies of `bull-queue.html` in it. `test/editor-coverage-check.test.js` proves that it fails when collection is off.
+
+Coverage is reported, not gated. `c8 report --all` prints a table for `bull-queue.js` and `lib/`, and the editor check prints line coverage per script. There is no percentage threshold.
+
+Flags that the full tier sets: `BULLMQ_INTEGRATION_FULL=1` enables the Redis restart case, and `BULLMQ_INTEGRATION_POSTGRES=1` enables the two PostgreSQL suites.
+
+Add a live test to a tier by adding its exact name to `test/required-cases.json`. Tag an editor test `@smoke` in its title to put it in the ci subset.
+
 ## Fast Local Tests
 
 ```sh
@@ -26,7 +50,7 @@ The local Redis/PostgreSQL integration suite is opt-in:
 npm run test:integration
 ```
 
-It sets `BULLMQ_INTEGRATION=1` and runs `test/integration-harness.test.js` and
+It sets `BULLMQ_INTEGRATION=1` and, without `BULLMQ_INTEGRATION_FULL=1`, skips the Redis restart case. It runs `test/integration-harness.test.js` and
 `test/integration-standalone.test.js`. Each backend-neutral flow runs against a
 temporary Redis container and a
 temporary PostgreSQL container; Redis runs only in the container, never from a
@@ -56,7 +80,7 @@ Together they verify:
 - graceful Node-RED shutdown while a manual job is active;
 - one-off delayed notification series and cron notification schedulers.
 
-One test is explicitly Redis-only and says so in its name: the restart check, which stops the Redis container, starts a new one on the same host port, and waits on raw ioredis `ready` events. PostgreSQL has no raw client to observe.
+One test is explicitly Redis-only and says so in its name. It belongs to the full tier and skips unless `BULLMQ_INTEGRATION_FULL=1`. It is the restart check: which stops the Redis container, starts a new one on the same host port, and waits on raw ioredis `ready` events. PostgreSQL has no raw client to observe.
 
 ## Playwright
 
@@ -65,6 +89,8 @@ Editor changes require Playwright coverage:
 ```sh
 npm run test:playwright
 ```
+
+`npm run test:playwright` runs the whole suite. `npx playwright test --grep @smoke` runs the ci subset: definitions load, a config dialog, and one toggle. Each test records Chromium JS coverage with `reportAnonymousScripts: true`, because Node-RED injects the editor scripts dynamically.
 
 Cover deployment field visibility, credential persistence, TLS fields, and edit dialogs for all node types.
 

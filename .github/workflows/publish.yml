@@ -11,6 +11,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # Configure a "release" environment with a required reviewer in repo
     # settings to gate publishing behind a manual approval.
     environment: release
@@ -36,11 +37,8 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Run unit and contract tests
-        run: npm test
-
-      - name: Run editor tests
-        run: npm run test:playwright
+      - name: Run tests (fast gate, live Docker tests, editor smoke, coverage)
+        run: npm run test:ci
 
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=moderate

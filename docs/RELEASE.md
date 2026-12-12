@@ -23,8 +23,7 @@ used here only for the one-time first publish.)
 
 ```sh
 npm ci
-npm test                                  # unit + contract tests
-npm run test:playwright                   # editor tests
+npm run test:full                         # all tiers: unit, live Docker, editor, coverage (the publish workflow runs test:ci)
 npm run format:check                      # prettier gate
 npm run validate                          # Node-RED scorecard preflight (node-red-dev)
 npm audit --omit=dev --audit-level=moderate

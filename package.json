@@ -20,6 +20,8 @@
     "test:integration": "BULLMQ_INTEGRATION=1 node --test --test-concurrency=1 test/integration-harness.test.js test/integration-standalone.test.js",
     "test:deployments": "node scripts/run-deployment-tests.js",
     "test:playwright": "playwright test",
+    "test:ci": "node scripts/run-tier.js ci",
+    "test:full": "node scripts/run-tier.js full",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "validate": "npx --yes node-red-dev validate"
@@ -78,6 +80,7 @@
   "devDependencies": {
     "@playwright/test": "1.62.1",
     "bullmq-otel": "2.0.1",
+    "c8": "12.0.0",
     "node-red": "5.0.4",
     "node-red-node-test-helper": "^0.3.6",
     "pg": "8.23.0",

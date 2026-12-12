@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CACHE_VERSION: v1
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -27,7 +30,12 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24.x
-          cache: npm
+
+      - name: Cache npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ env.CACHE_VERSION }}-${{ runner.os }}-node-24.x-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         run: npm ci
@@ -57,7 +65,12 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node-version }}
-          cache: npm
+
+      - name: Cache npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ env.CACHE_VERSION }}-${{ runner.os }}-node-${{ matrix.node-version }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         run: npm ci
@@ -65,11 +78,8 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Run unit and contract tests
-        run: npm test
-
-      - name: Run editor tests
-        run: npm run test:playwright
+      - name: Run tests (fast gate, live Docker tests, editor smoke, coverage)
+        run: npm run test:ci
 
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=moderate

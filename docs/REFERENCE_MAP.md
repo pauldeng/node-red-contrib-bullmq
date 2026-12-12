@@ -39,11 +39,15 @@
 - `test/helpers/stores.js`: local Redis/PostgreSQL integration fixtures and backend adapters.
 - `test/helpers/node-red.js`: starts a real Node-RED child process; deploys flows through the admin API and records debug, status and deploy events from `/comms`, and logs from the child's stdout and stderr.
 - `test/helpers/flows.js`: flow builders (`flow`, `debug`, `inject`, `catchNode`, `complete`, `check`) for that harness.
-- `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session.
+- `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session. Tests tagged `@smoke` form the ci subset. Every test also writes raw V8 editor coverage to `coverage/editor-raw`.
+- `test/editor-coverage-check.test.js`: proves the editor coverage check fails when collection is off.
+- `test/required-cases.json`: the live test names that must pass per tier; a skip or a missing case fails the tier.
 
 ## Deployment Test Fixtures
 
-- `scripts/run-deployment-tests.js`: Docker and optional MemoryDB deployment runner.
+- `scripts/run-tier.js`: the `test:ci` and `test:full` tier runner: stages, runtime coverage with c8, the manifest check.
+- `scripts/check-editor-coverage.js`: reports coverage of the six script bodies in `bull-queue.html`; fails if the report or a body is missing.
+- `scripts/run-deployment-tests.js`: Docker and optional MemoryDB deployment runner. Writes per-deployment results to `BULLMQ_DEPLOYMENT_RESULTS` when set.
 - `test/deployments/single-noauth/`: standalone Redis without auth.
 - `test/deployments/single-auth/`: standalone Redis with ACL auth.
 - `test/deployments/single-tls/`: standalone Redis with TLS.

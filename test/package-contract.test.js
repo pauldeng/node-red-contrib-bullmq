@@ -195,21 +195,36 @@ test("GitHub CI workflow verifies the Node-RED package release contract", () => 
     "push:",
     "actions/checkout@",
     "actions/setup-node@",
-    "cache: npm",
+    "actions/cache@",
+    "CACHE_VERSION",
     // The lint job runs on 24.x. The test matrix runs the exact engines floor and the
     // newest LTS line.
     "node-version: 24.x",
     "- 24.0.0",
     "- 26.x",
     "npm ci",
-    "npm test",
-    "npm run test:playwright",
+    "npm run test:ci",
     "npm run format:check",
     "npm audit --omit=dev --audit-level=moderate",
     "npm pack --dry-run",
   ]) {
     assert.ok(ci.includes(text), `must include ${text}`);
   }
+  assert.doesNotMatch(
+    ci,
+    /cache:\s*npm/,
+    "CI caches ~/.npm with actions/cache",
+  );
+  // Both jobs (lint and test) cache ~/.npm with a key that uses CACHE_VERSION.
+  const count = (pattern) => (ci.match(pattern) || []).length;
+  assert.equal(count(/uses:\s*actions\/cache@/g), 2);
+  assert.equal(count(/^\s*path:\s*~\/\.npm\s*$/gm), 2);
+  assert.equal(count(/key:.*\$\{\{\s*env\.CACHE_VERSION\s*\}\}/g), 2);
+  assert.ok(
+    ci.indexOf("npx playwright install") >= 0 &&
+      ci.indexOf("npx playwright install") < ci.indexOf("npm run test:ci"),
+    "CI installs the Playwright browser before npm run test:ci",
+  );
   assert.doesNotMatch(
     ci,
     /node-version:\s*["']?22\b|^\s*-\s+["']?22\b/m,
@@ -229,19 +244,44 @@ test("GitHub publish workflow uses npm trusted publishing", () => {
     "node-version: 24.x",
     "registry-url: https://registry.npmjs.org/",
     "npm ci",
-    "npm test",
-    "npm run test:playwright",
+    "npx playwright install",
+    "npm run test:ci",
     "npm audit --omit=dev --audit-level=moderate",
     "npm pack --dry-run",
     "npm publish --access public",
   ]) {
     assert.ok(publish.includes(text), `must include ${text}`);
   }
+  assert.ok(
+    publish.indexOf("npx playwright install") <
+      publish.indexOf("npm run test:ci"),
+    "publish installs the Playwright browser before npm run test:ci",
+  );
+  assert.match(publish, /timeout-minutes:\s*\d+/);
   assert.doesNotMatch(
     publish,
     /node-version:\s*["']?22\b/,
     "publish must not target retired Node.js 22",
   );
+});
+
+test("no workflow has a scheduled trigger", () => {
+  const dir = path.join(__dirname, "..", ".github", "workflows");
+  for (const file of fs.readdirSync(dir)) {
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(dir, file), "utf8"),
+      /^\s*schedule:/m,
+      `${file} must not have a schedule trigger`,
+    );
+  }
+});
+
+test("package scripts expose the fast, ci, and full test tiers", () => {
+  const { scripts, devDependencies } = JSON.parse(read("package.json"));
+  assert.equal(scripts.test, "node --test test/*.test.js");
+  assert.equal(scripts["test:ci"], "node scripts/run-tier.js ci");
+  assert.equal(scripts["test:full"], "node scripts/run-tier.js full");
+  assert.equal(devDependencies.c8, "12.0.0");
 });
 
 test("Dependabot keeps npm and GitHub Actions dependencies current", () => {

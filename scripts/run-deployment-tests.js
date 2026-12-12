@@ -2,6 +2,7 @@
 "use strict";
 
 const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -33,6 +34,18 @@ const POSTGRES_TLS_PORT = process.env.BULLMQ_POSTGRES_TLS_PORT || "15433";
 const POSTGRES_DATABASE = "bullmq";
 
 let dockerCommand = ["docker"];
+
+// Per-deployment results, for scripts/run-tier.js: when BULLMQ_DEPLOYMENT_RESULTS names a
+// file, it receives { name: "pass" } for each deployment that passed, even if a later one fails.
+const passed = {};
+function writeResults() {
+  if (process.env.BULLMQ_DEPLOYMENT_RESULTS) {
+    fs.writeFileSync(
+      process.env.BULLMQ_DEPLOYMENT_RESULTS,
+      JSON.stringify(passed),
+    );
+  }
+}
 
 function sleepMs(ms) {
   const buffer = new SharedArrayBuffer(4);
@@ -325,6 +338,7 @@ function runDeployment(deployment) {
     deployment.wait();
     console.log(`==> ${deployment.name}: running Node-RED BullMQ tests`);
     runExternalIntegration(deployment.env);
+    passed[deployment.name] = "pass";
   } finally {
     console.log(`==> ${deployment.name}: tearing down Docker deployment`);
     docker(composeArgs(deployment.name, ["down", "-v", "--remove-orphans"]), {
@@ -512,6 +526,7 @@ function main() {
   if (memorydb) {
     console.log("\n==> memorydb: running AWS MemoryDB tests");
     runExternalIntegration(memorydb);
+    passed.memorydb = "pass";
   } else {
     console.log("\n==> memorydb: skipped because MEMORYDB_ENABLED is not 1");
   }
@@ -521,5 +536,6 @@ try {
   main();
 } catch (err) {
   console.error(err.stack || err.message || err);
-  process.exit(1);
+  process.exitCode = 1;
 }
+writeResults();

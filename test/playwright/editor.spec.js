@@ -1,6 +1,30 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { expect, test } = require("@playwright/test");
 
-test("loads BullMQ node definitions in the Node-RED editor", async ({
+// Raw V8 coverage of the editor scripts, one file per test, read by
+// scripts/check-editor-coverage.js. Node-RED injects the node scripts
+// dynamically, so they have no URL: reportAnonymousScripts is required.
+// Playwright empties test-results on start, so this lives under coverage/.
+const COVERAGE_DIR = path.join(__dirname, "../../coverage/editor-raw");
+
+test.beforeEach(async ({ page }) => {
+  await page.coverage.startJSCoverage({
+    reportAnonymousScripts: true,
+    resetOnNavigation: false,
+  });
+});
+
+test.afterEach(async ({ page }, testInfo) => {
+  const entries = await page.coverage.stopJSCoverage();
+  fs.mkdirSync(COVERAGE_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(COVERAGE_DIR, `${testInfo.testId}.json`),
+    JSON.stringify(entries.filter((entry) => entry.source?.includes("bullmq"))),
+  );
+});
+
+test("@smoke loads BullMQ node definitions in the Node-RED editor", async ({
   page,
 }) => {
   await page.goto("/");
@@ -65,7 +89,9 @@ test("loads BullMQ config and worker editor templates", async ({ page }) => {
   }
 });
 
-test("toggles deployment and completion-specific rows", async ({ page }) => {
+test("@smoke toggles deployment and completion-specific rows", async ({
+  page,
+}) => {
   await page.goto("/");
   await page.waitForFunction(() => {
     const loader = document.querySelector("#red-ui-loading-progress");
@@ -270,7 +296,7 @@ async function openEditor(page) {
   });
 }
 
-test("PostgreSQL backend toggles its rows, keeps per-backend ports, and persists", async ({
+test("@smoke PostgreSQL backend toggles its rows, keeps per-backend ports, and persists", async ({
   page,
 }) => {
   await openEditor(page);

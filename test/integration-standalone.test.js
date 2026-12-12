@@ -1718,10 +1718,16 @@ for (const adapter of ADAPTERS) {
 // process on the same port and waits on raw ioredis "ready" events. The
 // PostgreSQL fixture is a container with a Docker-assigned port and no raw
 // client to observe, so the same proof needs a different test, not this one
-// parameterized.
+// parameterized. It belongs to the full test tier: BULLMQ_INTEGRATION_FULL=1.
 test(
   "redis only: worker and producer recover after Redis restarts",
-  { skip: skipFor(REDIS_ADAPTER), timeout: 30000 },
+  {
+    skip:
+      process.env.BULLMQ_INTEGRATION_FULL === "1"
+        ? skipFor(REDIS_ADAPTER)
+        : "set BULLMQ_INTEGRATION_FULL=1 to run (npm run test:full does)",
+    timeout: 30000,
+  },
   async () => {
     const started = await startTest(REDIS_ADAPTER);
     let redis = started.store;
