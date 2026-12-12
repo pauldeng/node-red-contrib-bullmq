@@ -109,7 +109,26 @@ Add deduplication options through `msg.jobopts.deduplication`.
 - `getJobSchedulersCount`
 - `removeJobScheduler`
 
-`upsertJobScheduler` uses `msg.schedulerId`, `msg.repeat`, and `msg.template`. Use `msg.repeat.pattern` for cron expressions and `msg.repeat.tz` for a timezone. Lookup and removal are exact-id based through `msg.schedulerId`.
+`upsertJobScheduler` uses `msg.schedulerId`, `msg.repeat`, and `msg.template`. Lookup and removal are exact-id based through `msg.schedulerId`.
+
+Set `msg.repeat.pattern` or `msg.repeat.every`. Do not set both. The command rejects the Bull v4 fields `cron` and `utc`.
+
+These `msg.repeat` fields are supported:
+
+| Field         | Meaning                                                                                                                                                                                                                   | Example                                               |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `pattern`     | A cron expression.                                                                                                                                                                                                        | `{ pattern: "0 9 * * *" }`                            |
+| `every`       | The time between jobs, in milliseconds.                                                                                                                                                                                   | `{ every: 5000 }`                                     |
+| `tz`          | The IANA timezone of `pattern`.                                                                                                                                                                                           | `{ pattern: "0 9 * * *", tz: "Asia/Tokyo" }`          |
+| `startDate`   | No job runs before this time. Use an ISO string or milliseconds. An upsert with the same `every` keeps the pending job's time.                                                                                            | `{ every: 60000, startDate: "2030-01-01T00:00:00Z" }` |
+| `endDate`     | The scheduler adds no new job after this time. A job that already waits still runs. It must be in the future.                                                                                                             | `{ every: 60000, endDate: "2030-12-31T00:00:00Z" }`   |
+| `limit`       | The maximum number of jobs.                                                                                                                                                                                               | `{ every: 5000, limit: 10 }`                          |
+| `immediately` | Run the first job now. Use it with `pattern`. Do not combine it with `startDate`.                                                                                                                                         | `{ pattern: "0 0 1 1 *", immediately: true }`         |
+| `offset`      | Shifts the `every` slots. Keep it below `every`. Without `startDate`, a positive `offset` makes the first job run at the first time after now that is a multiple of `every` plus `offset`. It has no effect on `pattern`. | `{ every: 10000, offset: 3000 }`                      |
+
+Every job of a scheduler carries the name, data and options of `msg.template`. Its id is `repeat:<schedulerId>:<time>`. An `every` scheduler runs its first job at once, unless `startDate` or `offset` is set. Upsert an existing id to change its fields and template. The old pending job is replaced. If a new `pattern` has no run at or before `endDate`, BullMQ changes nothing.
+
+`getJobScheduler` and `getJobSchedulers` return `key`, `name`, `next`, `iterationCount`, and each of `pattern`, `every`, `limit`, `offset`, `tz`, `startDate` and `endDate` that is set.
 
 Removed repeatable-job command names fail with an error naming their BullMQ v6 replacement; see [MIGRATION.md](MIGRATION.md).
 

@@ -188,6 +188,116 @@ test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
   assert.match(readme, /stopAndRemoveAllJobs/);
 });
 
+test("every supported msg.repeat field has one example in the help, the command docs and an example flow", () => {
+  const fields = {
+    pattern: '{ pattern: "0 9 * * *" }',
+    every: "{ every: 5000 }",
+    tz: '{ pattern: "0 9 * * *", tz: "Asia/Tokyo" }',
+    startDate: '{ every: 60000, startDate: "2030-01-01T00:00:00Z" }',
+    endDate: '{ every: 60000, endDate: "2030-12-31T00:00:00Z" }',
+    limit: "{ every: 5000, limit: 10 }",
+    immediately: '{ pattern: "0 0 1 1 *", immediately: true }',
+    offset: "{ every: 10000, offset: 3000 }",
+  };
+  const html = read("bull-queue.html");
+  const help = html.match(
+    /<script type="text\/html" data-help-name="bullmq cmd">([\s\S]*?)<\/script>/,
+  )[1];
+  const commands = read("docs/COMMANDS.md");
+  const example = JSON.parse(read("examples/repeatable_jobs.json"));
+  const exampleCode = example
+    .filter((node) => node.type === "function")
+    .map((node) => node.func)
+    .join("\n");
+  for (const [field, repeat] of Object.entries(fields)) {
+    assert.ok(help.includes(`<code>${field}</code>`), `help names ${field}`);
+    assert.ok(help.includes(`<code>${repeat}</code>`), `help shows ${field}`);
+    assert.ok(
+      commands.includes(`| \`${field}\``),
+      `COMMANDS.md names ${field}`,
+    );
+    assert.ok(commands.includes(`\`${repeat}\``), `COMMANDS.md shows ${field}`);
+    assert.ok(
+      exampleCode.includes(
+        `msg.repeat = ${field === "endDate" ? "{ every: 60000, endDate: Date.now() + 30 * 24 * 3600 * 1000 }" : repeat};`,
+      ),
+      `the example flow shows ${field}`,
+    );
+  }
+  assert.match(
+    help,
+    /Bull v4 fields <code>cron<\/code> and <code>utc<\/code> are rejected/,
+  );
+});
+
+test("the delayed job and scheduler lifecycle examples are documented and complete", () => {
+  const readme = read("examples/README.md");
+  const cases = {
+    "examples/delayed_jobs.json": {
+      queues: ["delaycasts", "delaysteps"],
+      code: [
+        "delay: 600000",
+        '"getJobState"',
+        '"getDelayed"',
+        '"changeDelay"',
+        '"promoteJob"',
+        '"promoteJobs"',
+        "updateData",
+      ],
+      types: ["bullmq cmd", "bullmq run", "bullmq job", "debug", "inject"],
+    },
+    "examples/job_scheduler_lifecycle.json": {
+      queues: ["schedulercasts"],
+      code: [
+        "every: 2000",
+        "version 1",
+        "version 2",
+        "limit: 2",
+        '"getJobScheduler"',
+        '"removeJobScheduler"',
+      ],
+      types: ["bullmq cmd", "bullmq run", "debug", "inject"],
+    },
+  };
+  for (const [file, expected] of Object.entries(cases)) {
+    const example = JSON.parse(read(file));
+    const name = path.basename(file);
+    assert.match(
+      readme,
+      new RegExp(`## \`${name.replace(".", "\\.")}\``),
+      name,
+    );
+    const code = example.map((node) => node.func || "").join("\n");
+    for (const text of expected.code) {
+      assert.ok(
+        `${code}${JSON.stringify(example)}`.includes(text),
+        `${name} must include ${text}`,
+      );
+    }
+    for (const type of expected.types) {
+      assert.ok(
+        example.some((node) => node.type === type),
+        `${name} must have ${type}`,
+      );
+    }
+    const queues = example.filter(
+      (node) => node.type === "bullmq-queue-server",
+    );
+    assert.deepEqual(
+      queues.map((queue) => queue.name),
+      expected.queues,
+    );
+    for (const queue of queues) {
+      assert.equal(queue.address, "localhost");
+      assert.ok(!("password" in queue));
+      assert.ok(
+        readme.includes(`\`${queue.name}\``),
+        `README names ${queue.name}`,
+      );
+    }
+  }
+});
+
 test("testing docs describe the executable Docker deployment matrix", () => {
   const testing = read("docs/TESTING.md");
   for (const text of [
@@ -231,6 +341,8 @@ test("repository text does not contain MemoryDB secret assignments", () => {
     "examples/bullmq_features.json",
     "examples/repeatable_jobs.json",
     "examples/scheduled_notifications.json",
+    "examples/delayed_jobs.json",
+    "examples/job_scheduler_lifecycle.json",
     "examples/postgres_backend.json",
     "package.json",
   ];

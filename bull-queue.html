@@ -377,7 +377,18 @@ msg.template = {
   data: { payload: "scheduled heartbeat" }
 };
 return msg;</pre>
-  <p>Job Scheduler commands use the native BullMQ v6 fields: <code>msg.schedulerId</code>, <code>msg.repeat.pattern</code>, optional <code>msg.repeat.tz</code>, and <code>msg.template</code>.</p>
+  <p>Job Scheduler commands use the native BullMQ v6 fields: <code>msg.schedulerId</code>, <code>msg.repeat</code>, and <code>msg.template</code>. Set <code>msg.repeat.pattern</code> or <code>msg.repeat.every</code>. Do not set both. The Bull v4 fields <code>cron</code> and <code>utc</code> are rejected.</p>
+  <p>These <code>msg.repeat</code> fields are supported:</p>
+  <ul>
+    <li><code>pattern</code>: A cron expression. Example: <code>{ pattern: "0 9 * * *" }</code>.</li>
+    <li><code>every</code>: The time between jobs, in milliseconds. Example: <code>{ every: 5000 }</code>.</li>
+    <li><code>tz</code>: The IANA timezone of <code>pattern</code>. Example: <code>{ pattern: "0 9 * * *", tz: "Asia/Tokyo" }</code>.</li>
+    <li><code>startDate</code>: No job runs before this time. Use an ISO string or milliseconds. An upsert with the same <code>every</code> keeps the pending job's time. Example: <code>{ every: 60000, startDate: "2030-01-01T00:00:00Z" }</code>.</li>
+    <li><code>endDate</code>: The scheduler adds no new job after this time. A job that already waits still runs. It must be in the future. Example: <code>{ every: 60000, endDate: "2030-12-31T00:00:00Z" }</code>.</li>
+    <li><code>limit</code>: The maximum number of jobs. Example: <code>{ every: 5000, limit: 10 }</code>.</li>
+    <li><code>immediately</code>: Run the first job now. Use it with <code>pattern</code>. Do not combine it with <code>startDate</code>. Example: <code>{ pattern: "0 0 1 1 *", immediately: true }</code>.</li>
+    <li><code>offset</code>: Shifts the <code>every</code> slots. Keep it below <code>every</code>. Without <code>startDate</code>, a positive <code>offset</code> makes the first job run at the first time after now that is a multiple of <code>every</code> plus <code>offset</code>. It has no effect on <code>pattern</code>. Example: <code>{ every: 10000, offset: 3000 }</code>.</li>
+  </ul>
   <p>BullMQ v6 removed the <code>paused</code> job state, so <code>getJobCounts</code> no longer includes a <code>paused</code> key in its result.</p>
 </script>
 

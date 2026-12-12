@@ -58,6 +58,41 @@ Native BullMQ v6 Job Scheduler commands for the `basecasts` queue.
 - `scheduler: getJobSchedulersCount` counts Job Schedulers.
 - `scheduler: getJobScheduler` reads the exact scheduler id from `msg.payload` into `msg.schedulerId`.
 - `scheduler: removeJobScheduler` removes that exact scheduler id.
+- `scheduler: repeat.<field>` shows one supported `msg.repeat` field each: `pattern`, `every`, `tz`, `startDate`, `endDate`, `limit`, `immediately` and `offset`. Each one upserts its own scheduler id, `example-<field>`. Set `pattern` or `every`, not both. `startDate` carries a sample 2030 date, so replace it before you run the flow. `endDate` is 30 days from the click.
 - `scheduler: stopAndRemoveAllJobs` removes schedulers and cleans inactive jobs.
 
 Use the add inject first, then inspect with get/count/get-by-key. Use remove-by-key for one scheduler or stopAndRemoveAllJobs for full cleanup.
+
+## `delayed_jobs.json`
+
+Delayed jobs on the `delaycasts` queue, and a step job on the `delaysteps` queue. Each queue has its own worker. Click the Inject nodes from top to bottom.
+
+- `delay: add job with delay` sends `add` with `msg.jobopts.delay` of ten minutes and the job id `delayed-report`.
+- `delay: getJobState` shows the state `delayed`.
+- `delay: getDelayed` lists the waiting delayed jobs.
+- `delay: changeDelay to 5 minutes` sets a new delay with `msg.delay`.
+- `delay: promoteJob (run now)` makes the job run at once. The `delay: worker` node sends it to the debug node.
+- `delay: add a second delayed job` adds the job `delayed-report-2`, so the next node has a job to promote.
+- `delay: promoteJobs (run all now)` promotes every delayed job, and the worker runs them at once.
+- `step: add order job` adds a job with `msg.jobData.step` set to `first`. The `step: manual worker` node runs in manual mode. It records `step: second` with `updateData`, and then delays the job with `moveToDelayed` and `msg.delay`. BullMQ delivers the job again one second later. The second delivery completes the job. This is the process-step pattern in `docs/NODE_GUIDE.md`.
+
+A job id must be new. BullMQ ignores an `add` whose job id still exists, so wait until the completed job is gone before you add `delayed-report` again. The two delay add nodes set `removeOnComplete`, so a finished job leaves the queue. The step add node builds a new job id from the time, so you can click it again.
+
+A delayed job's time is when it becomes _eligible_. Worker availability still decides when it starts.
+
+Point `delaycasts` and `delaysteps` at your Redis or PostgreSQL deployment before deploying the flow.
+
+## `job_scheduler_lifecycle.json`
+
+One Job Scheduler from start to end on the `schedulercasts` queue. A worker is attached, and its debug node shows each delivery. Click the Inject nodes in this order.
+
+- `scheduler: upsert every 2 s, version 1` creates the scheduler `lifecycle-heartbeat`. The first job runs at once. A new job follows every two seconds with the data `version 1`.
+- `scheduler: upsert same id, version 2` upserts the same id with new template data. The deliveries change to `version 2`. The scheduler stays single, and BullMQ replaces the waiting job.
+- `scheduler: upsert with limit 2` creates the scheduler `lifecycle-limited` with `msg.repeat.limit`. It delivers two jobs and stops.
+- `scheduler: getJobScheduler (iterationCount)` reads `lifecycle-limited`. After two deliveries, `iterationCount` is `2`.
+- `scheduler: removeJobScheduler (stop heartbeat)` removes `lifecycle-heartbeat` and its next delayed job. A job that a worker already started still finishes, and a job already waiting (for example on a paused queue) still runs. On PostgreSQL, a heartbeat that starts at the same moment as the removal can still queue one more job. No new job follows after that.
+- `scheduler: removeJobScheduler (limited, before a rerun)` removes `lifecycle-limited`. Click it before you run the walkthrough again. Without it, the stored `iterationCount` of `lifecycle-limited` keeps its old value.
+
+A Job Scheduler outlives a redeploy. Remove the schedulers when you finish.
+
+Point `schedulercasts` at your Redis or PostgreSQL deployment before deploying the flow.

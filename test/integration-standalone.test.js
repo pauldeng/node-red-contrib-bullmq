@@ -146,6 +146,23 @@ function liveTest(adapter, name, options, body) {
   );
 }
 
+// A live test of the full tier: it also needs BULLMQ_INTEGRATION_FULL=1 (npm run test:full).
+function fullTest(adapter, name, options, body) {
+  liveTest(
+    adapter,
+    name,
+    {
+      ...options,
+      skip:
+        skipFor(adapter) ||
+        (process.env.BULLMQ_INTEGRATION_FULL === "1"
+          ? false
+          : "set BULLMQ_INTEGRATION_FULL=1 to run (npm run test:full does)"),
+    },
+    body,
+  );
+}
+
 // The config node's credentials travel in the deploy body, never in the flow itself.
 function queueNode(adapter, store, id, name, extra = {}) {
   return {
@@ -2940,6 +2957,1509 @@ for (const adapter of ADAPTERS) {
         cmd: "getJobSchedulersCount",
       });
       assert.equal(afterRemoval.payload, 0);
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------------------
+// Repeated jobs: BullMQ Job Schedulers driven through `bullmq cmd` and run by `bullmq run`.
+// Every case reads the store through a producer Queue (plain fields only) and asserts the
+// delivered messages. Timing cases compare stored timestamps with values computed here; none
+// waits for the wall clock. The queue of each test is its own, so no leftover job crosses over.
+// ---------------------------------------------------------------------------------------
+
+const DAY_MS = 86400000;
+
+// A flow with a producer node, `runs` workers (all wired to one debug node `run-out`), a
+// bullmq job node for manual acknowledgement, and a fence. `runs: []` is a producer only.
+function schedulerFlow(
+  adapter,
+  store,
+  $,
+  queueName,
+  { completionMode = "immediate", runs = ["run"], ownOutputs = false } = {},
+) {
+  return flow(
+    queueNode(adapter, store, $("queue"), queueName),
+    through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+    runs.map((name) => ({
+      id: $(name),
+      type: "bullmq run",
+      queue: $("queue"),
+      completionMode,
+      ackTimeout: 300000,
+      concurrency: 1,
+      wires: [[$(ownOutputs ? `${name}-out` : "run-out")]],
+    })),
+    debug($("run-out")),
+    ownOutputs ? runs.map((name) => debug($(`${name}-out`))) : [],
+    through($, "job", { type: "bullmq job", action: "complete" }),
+    fence($("fence")),
+  );
+}
+
+// Runs `body` with a producer Queue on the test's own queue, and closes it.
+async function withProducer(adapter, store, queueName, body) {
+  const producer = adapter.inspectorQueue(queueName, store);
+  producer.on("error", () => {});
+  try {
+    return await body(producer);
+  } finally {
+    await producer.close();
+  }
+}
+
+// The plain fields of a delayed or waiting job; never the job itself.
+const plainJob = (job) => ({
+  id: job.id,
+  name: job.name,
+  data: JSON.parse(JSON.stringify(job.data)),
+  delay: job.delay,
+  timestamp: job.timestamp,
+});
+const delayedJobs = async (producer) =>
+  (await producer.getDelayed()).map(plainJob);
+const plain = (value) => JSON.parse(JSON.stringify(value));
+// The scheduler record as the producer reads it, in the public reply shape.
+const storedScheduler = async (producer, id) =>
+  plain(serializeScheduler(await producer.getJobScheduler(id)));
+
+// The cursor for a wait: taken after a fence drain, so no record of the deploy is counted.
+async function cursorAfterFence(nr, $) {
+  await logFence(nr, $("fence"));
+  return nr.mark();
+}
+
+const TEMPLATE_PRIORITY = 3;
+
+// Proves the exact deliveries since `from` (a cursor taken before the trigger): the ids in
+// `expectedIds`, and nothing else. An unrelated probe job, delayed by `probeDelay` ms (past the
+// time the next scheduler job would be due), closes the window: once the probe is delivered, a
+// scheduler job that was due earlier would already have been. No timer.
+async function assertDeliveries(nr, $, from, expectedIds, probeDelay = 0) {
+  const [probe] = await Promise.all([
+    nr.waitFor(
+      "debug",
+      (d) => d.id === $("run-out") && d.msg.payload === "idle probe",
+      { after: from, ms: 20000 },
+    ),
+    request(nr, $, "cmd", {
+      cmd: "add",
+      payload: "idle probe",
+      // The same priority as the scheduler jobs (the shared template's): the probe cannot
+      // be claimed ahead of a scheduler job that is due.
+      jobopts: {
+        removeOnComplete: true,
+        delay: probeDelay,
+        priority: TEMPLATE_PRIORITY,
+      },
+    }),
+  ]);
+  const delivered = nr
+    .history(from, probe.seq - 1)
+    .filter((rec) => rec.kind === "debug" && rec.data.id === $("run-out"))
+    .map((rec) => rec.data.msg.job.id);
+  assert.deepEqual(delivered, expectedIds);
+}
+
+// What the store says about the series after its last delivery: nothing is pending.
+async function assertNothingPending(producer) {
+  const counts = await producer.getJobCounts(
+    "delayed",
+    "waiting",
+    "prioritized",
+  );
+  assert.deepEqual(plain(counts), { delayed: 0, waiting: 0, prioritized: 0 });
+}
+
+// The first `hourUtc`:00 UTC strictly after `ts`.
+function nextUtcHour(ts, hourUtc) {
+  const day = Math.floor(ts / DAY_MS) * DAY_MS;
+  const candidate = day + hourUtc * 3600000;
+  return candidate > ts ? candidate : candidate + DAY_MS;
+}
+
+for (const adapter of ADAPTERS) {
+  // The common template: a name, data and the options a delivered job must carry.
+  const template = {
+    name: "tick",
+    data: { kind: "tick", device: "d-1" },
+    opts: {
+      priority: TEMPLATE_PRIORITY,
+      attempts: 2,
+      removeOnComplete: 7,
+      removeOnFail: 9,
+    },
+  };
+
+  // Case 1
+  liveTest(
+    adapter,
+    "scheduler every delivers successive jobs with the template data, options and scheduler id",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-every");
+      const queueName = "sched-every";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        const from = await cursorAfterFence(nr, $);
+        const [records, upserted] = await Promise.all([
+          collect(nr, $("run-out"), 3, { ms: 20000, after: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "every-1",
+            repeat: { every: 500 },
+            template,
+          }),
+        ]);
+        assert.equal(upserted.payload.name, "tick");
+        const messages = records.map((rec) => rec.data.msg);
+        for (const msg of messages) {
+          assert.equal(msg.job.name, "tick");
+          assert.deepEqual(plain(msg.job.data), template.data);
+          assert.deepEqual(plain(msg.payload), template.data);
+          assert.equal(msg.job.opts.priority, 3);
+          assert.equal(msg.job.opts.attempts, 2);
+          assert.equal(msg.job.opts.removeOnComplete, 7);
+          assert.equal(msg.job.opts.removeOnFail, 9);
+          assert.equal(msg.bull.jobId, msg.job.id);
+          assert.ok(msg.job.id.startsWith("repeat:every-1:"), msg.job.id);
+        }
+        assert.equal(new Set(messages.map((msg) => msg.job.id)).size, 3);
+        assert.deepEqual(
+          messages.map((msg) => msg.job.opts.repeat.count),
+          [1, 2, 3],
+        );
+
+        const scheduler = plain(await producer.getJobScheduler("every-1"));
+        assert.equal(scheduler.key, "every-1");
+        assert.equal(scheduler.name, "tick");
+        assert.equal(scheduler.every, 500);
+        assert.deepEqual(scheduler.template.data, template.data);
+        assert.deepEqual(scheduler.template.opts, template.opts);
+        assert.equal(await producer.getJobSchedulersCount(), 1);
+        // The job of the stored next run exists. While it is still delayed, its stored delay is
+        // what the store computed; a job already promoted to waiting stores delay 0, so then
+        // only its id and name are checked.
+        const next = scheduler.next;
+        const nextJob = plainJob(
+          await producer.getJob(`repeat:every-1:${next}`),
+        );
+        assert.equal(nextJob.name, "tick");
+        if (nextJob.delay > 0) {
+          assert.ok(
+            Math.abs(nextJob.delay - (next - nextJob.timestamp)) < 100,
+            `delay ${nextJob.delay} for next ${next} created at ${nextJob.timestamp}`,
+          );
+        }
+
+        const removed = await request(nr, $, "cmd", {
+          cmd: "removeJobScheduler",
+          schedulerId: "every-1",
+        });
+        assert.equal(removed.payload, true);
+      });
+    },
+  );
+
+  // Case 2
+  liveTest(
+    adapter,
+    "scheduler limit stops after N runs and iterationCount matches",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-limit");
+      const queueName = "sched-limit";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        const from = await cursorAfterFence(nr, $);
+        const [records] = await Promise.all([
+          collect(nr, $("run-out"), 3, { ms: 20000, after: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "limit-1",
+            repeat: { every: 500, limit: 3 },
+            template,
+          }),
+        ]);
+        assert.deepEqual(
+          records.map((rec) => rec.data.msg.job.opts.repeat.count),
+          [1, 2, 3],
+        );
+        // The third job's start found the limit reached, so it created no fourth.
+        const scheduler = await storedScheduler(producer, "limit-1");
+        assert.equal(scheduler.iterationCount, 3);
+        assert.equal(scheduler.limit, 3);
+        assert.equal(scheduler.every, 500);
+        await assertNothingPending(producer);
+        // A fourth job would be due 500 ms after the third: the probe runs 1500 ms later.
+        await assertDeliveries(
+          nr,
+          $,
+          from,
+          records.map((rec) => rec.data.msg.job.id),
+          1500,
+        );
+      });
+    },
+  );
+
+  // Case 3
+  fullTest(
+    adapter,
+    "scheduler endDate stops the series",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-end");
+      const queueName = "sched-end";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        // every 2000 from S, endDate S+5000. A series stops at the first job that starts after
+        // endDate: it schedules none. How many jobs that takes depends on how late each one
+        // starts, so the test checks the rule, not a count. Each job creates its successor
+        // before it is delivered, so the store shows the end: nothing pending after a delivery.
+        const from = await cursorAfterFence(nr, $);
+        const startDate = Date.now() + 3000;
+        const endDate = startDate + 5000;
+        const records = [];
+        const untilEnd = async () => {
+          for (;;) {
+            const rec = await nr.waitFor(
+              "debug",
+              (d) => d.id === $("run-out"),
+              { after: records.at(-1)?.seq ?? from, ms: 40000 },
+            );
+            records.push(rec);
+            // Stop when no job is pending and every job the scheduler made has been delivered.
+            // Each job makes its successor before delivery, so an undelivered or running job
+            // keeps made above the record count. Active is not counted: the last job may still
+            // be completing after its message, and nothing follows to wake the loop.
+            const counts = await producer.getJobCounts(
+              "delayed",
+              "waiting",
+              "prioritized",
+            );
+            const pending =
+              counts.delayed + counts.waiting + counts.prioritized;
+            const made = (await storedScheduler(producer, "end-1"))
+              ?.iterationCount;
+            if (pending === 0 && made === records.length) {
+              return;
+            }
+          }
+        };
+        const [, upserted] = await Promise.all([
+          untilEnd(),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "end-1",
+            repeat: { every: 2000, startDate, endDate },
+            template,
+          }),
+        ]);
+        // The first job is the one the store scheduled; startDate was still ahead.
+        const first = Number(upserted.payload.id.split(":").at(-1));
+        assert.equal(first, startDate);
+        const jobs = records.map((rec) => rec.data.msg.job);
+        const ids = jobs.map((job) => job.id);
+        assert.equal(new Set(ids).size, ids.length);
+        assert.ok(ids.length >= 2, `${ids.length} deliveries`);
+        assert.equal(ids[0], `repeat:end-1:${first}`);
+        // Every job but the last created a successor, so it started by endDate; the last
+        // created none, and the end date has passed.
+        assert.ok(jobs.slice(0, -1).every((job) => job.processedOn <= endDate));
+        assert.ok(Date.now() > endDate);
+        const scheduler = await storedScheduler(producer, "end-1");
+        assert.equal(scheduler.endDate, endDate);
+        assert.equal(scheduler.startDate, startDate);
+        assert.equal(scheduler.iterationCount, ids.length);
+        await assertNothingPending(producer);
+        // A further job would be due within three intervals of the last (a late start adds a
+        // slot and the offset on PostgreSQL): the probe runs 6500 ms later.
+        await assertDeliveries(nr, $, from, ids, 6500);
+      });
+    },
+  );
+
+  // Case 4
+  fullTest(
+    adapter,
+    "scheduler future startDate holds the first job",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-start");
+      const queueName = "sched-start";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        const from = await cursorAfterFence(nr, $);
+        const startDate = new Date(Date.now() + 3600000).toISOString();
+        const start = Date.parse(startDate);
+        await request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId: "start-1",
+          repeat: { every: 1000, startDate },
+          template,
+        });
+        // The first job sits in the delayed set for exactly startDate.
+        const delayed = await delayedJobs(producer);
+        assert.deepEqual(
+          delayed.map((job) => [job.id, job.name]),
+          [[`repeat:start-1:${start}`, "tick"]],
+        );
+        // The delay is computed on the store's clock and the timestamp on ours: allow 100 ms.
+        assert.ok(
+          Math.abs(delayed[0].delay - (start - delayed[0].timestamp)) < 100,
+          `delay ${delayed[0].delay}`,
+        );
+        const scheduler = await storedScheduler(producer, "start-1");
+        assert.equal(scheduler.startDate, start);
+        assert.equal(scheduler.next, start);
+        assert.equal((await producer.getJobCounts("waiting")).waiting, 0);
+        // Nothing is due for an hour: from before the upsert, no delivery at all.
+        await assertDeliveries(nr, $, from, []);
+      });
+    },
+  );
+
+  // Case 5
+  fullTest(
+    adapter,
+    "scheduler immediately runs the first job at once",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-now");
+      const queueName = "sched-now";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        const from = await cursorAfterFence(nr, $);
+        // The pattern's ordinary run is 12 hours away from now, whatever the date: only
+        // `immediately` explains a delivery within the wait.
+        const hour = (new Date().getUTCHours() + 12) % 24;
+        const before = Date.now();
+        const [[record]] = await Promise.all([
+          collect(nr, $("run-out"), 1, { ms: 20000, after: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "now-1",
+            repeat: {
+              pattern: `0 ${hour} * * *`,
+              tz: "UTC",
+              immediately: true,
+            },
+            template,
+          }),
+        ]);
+        const { job } = record.data.msg;
+        assert.equal(job.name, "tick");
+        assert.ok(job.id.startsWith("repeat:now-1:"), job.id);
+        const created = Number(job.id.split(":").at(-1));
+        assert.ok(
+          created < nextUtcHour(before, hour),
+          "ran before the ordinary slot",
+        );
+        // The next job follows the pattern.
+        const scheduler = await storedScheduler(producer, "now-1");
+        assert.equal(scheduler.pattern, `0 ${hour} * * *`);
+        assert.equal(scheduler.tz, "UTC");
+        const next = scheduler.next;
+        assert.ok(
+          [nextUtcHour(before, hour), nextUtcHour(Date.now(), hour)].includes(
+            next,
+          ),
+          `next ${new Date(next).toISOString()}`,
+        );
+        assert.deepEqual(
+          (await delayedJobs(producer)).map((pending) => pending.id),
+          [`repeat:now-1:${next}`],
+        );
+      });
+    },
+  );
+
+  // Case 6
+  fullTest(
+    adapter,
+    "scheduler pattern with tz and every with offset give the expected next timestamp",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-next");
+      const queueName = "sched-next";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        // A producer only: every job stays delayed, so the store holds each next timestamp.
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, { runs: [] }),
+        );
+        const pattern = "0 9 * * *";
+        const upsert = (schedulerId, repeat) =>
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId,
+            repeat,
+            template,
+          });
+        // The time bounds of the upserts: a cron boundary may fall between them.
+        const before = Date.now();
+        await upsert("next-utc", { pattern, tz: "UTC" });
+        await upsert("next-tokyo", { pattern, tz: "Asia/Tokyo" });
+        // offset applies to every only: with a pattern the stored offset stays 0.
+        await upsert("next-pattern-offset", {
+          pattern,
+          tz: "Asia/Tokyo",
+          offset: 5000,
+        });
+        await upsert("next-offset", { every: 10000, offset: 3000 });
+        const after = Date.now();
+
+        const scheduler = (id) => storedScheduler(producer, id);
+        const oneOf = (hour) => [
+          nextUtcHour(before, hour),
+          nextUtcHour(after, hour),
+        ];
+        // 09:00 UTC, and 09:00 in Tokyo (UTC+9, no daylight saving) is 00:00 UTC.
+        const utc = await scheduler("next-utc");
+        assert.equal(utc.tz, "UTC");
+        assert.ok(oneOf(9).includes(utc.next), `utc next ${utc.next}`);
+        const tokyo = await scheduler("next-tokyo");
+        assert.equal(tokyo.tz, "Asia/Tokyo");
+        assert.ok(oneOf(0).includes(tokyo.next), `tokyo next ${tokyo.next}`);
+        const ignored = await scheduler("next-pattern-offset");
+        assert.ok(oneOf(0).includes(ignored.next), `next ${ignored.next}`);
+        assert.equal(ignored.offset, 0);
+        // every with offset: a slot of 10 s plus 3 s, one interval ahead at most.
+        const shifted = await scheduler("next-offset");
+        assert.equal(shifted.every, 10000);
+        assert.equal(shifted.offset, 3000);
+        assert.equal(shifted.next % 10000, 3000);
+        assert.ok(shifted.next > before - 1, "next is not in the past");
+        assert.ok(shifted.next <= after + 10000, "next is one slot away");
+        // The enqueued jobs: each at its stored next, delayed by what the store computed. The
+        // pattern job with an offset is due at the cron slot itself, not five seconds later.
+        // A slot reached during the insert is stored ready with delay 0, so the delay is
+        // checked only while the job is still delayed.
+        for (const [id, next] of [
+          ["next-offset", shifted.next],
+          ["next-pattern-offset", ignored.next],
+        ]) {
+          const job = await producer.getJob(`repeat:${id}:${next}`);
+          assert.ok(job !== undefined, `the ${id} job is in the store`);
+          if (job.delay > 0) {
+            assert.ok(
+              Math.abs(job.delay - (next - job.timestamp)) < 100,
+              `${id} delay ${job.delay} for next ${next}`,
+            );
+          }
+        }
+      });
+    },
+  );
+
+  // Case 7
+  liveTest(
+    adapter,
+    "scheduler upsert of an existing id changes every and the template without a duplicate",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-upsert");
+      const queueName = "sched-upsert";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        await nr.waitFor("status", statusIs($("run"), "connected"));
+        // An hour boundary: BullMQ stores offset 0, and the second upsert keeps it. Any other
+        // startDate leaves an offset of up to an hour, which a slow start would add to job 2.
+        const startDate = Math.ceil((Date.now() + 60000) / 3600000) * 3600000;
+        await request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId: "up-1",
+          repeat: { every: 3600000, startDate },
+          template: {
+            name: "v1",
+            data: { v: 1 },
+            opts: { priority: 5 },
+          },
+        });
+        const firstId = `repeat:up-1:${startDate}`;
+        assert.equal((await storedScheduler(producer, "up-1")).offset, 0);
+        assert.deepEqual(
+          (await delayedJobs(producer)).map((job) => job.id),
+          [firstId],
+        );
+
+        // Same id, a new interval and a new template. Armed before the upsert.
+        const from = await cursorAfterFence(nr, $);
+        const [records] = await Promise.all([
+          collect(nr, $("run-out"), 2, { ms: 20000, after: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "up-1",
+            repeat: { every: 500, limit: 2 },
+            template: { name: "v2", data: { v: 2 } },
+          }),
+        ]);
+        for (const { data } of records) {
+          assert.equal(data.msg.job.name, "v2");
+          assert.deepEqual(plain(data.msg.payload), { v: 2 });
+          assert.equal(asJson(data.msg.job.opts).priority, undefined);
+        }
+        // Two distinct, consecutive iterations of the new scheduler.
+        const jobs = records.map((rec) => rec.data.msg.job);
+        assert.notEqual(jobs[0].id, jobs[1].id);
+        assert.ok(jobs.every((job) => job.id.startsWith("repeat:up-1:")));
+        assert.equal(jobs[1].opts.repeat.count, jobs[0].opts.repeat.count + 1);
+        assert.ok(
+          Number(jobs[1].id.split(":").at(-1)) >
+            Number(jobs[0].id.split(":").at(-1)),
+        );
+        assert.ok(
+          (await storedScheduler(producer, "up-1")).iterationCount >=
+            jobs[1].opts.repeat.count,
+        );
+        // One scheduler, with the new interval and template; the first job is gone.
+        assert.equal(await producer.getJobSchedulersCount(), 1);
+        const scheduler = plain(await producer.getJobScheduler("up-1"));
+        assert.equal(scheduler.every, 500);
+        assert.equal(scheduler.limit, 2);
+        assert.equal(scheduler.name, "v2");
+        assert.deepEqual(scheduler.template.data, { v: 2 });
+        await assertJobGone(producer, firstId);
+        // The series ended at its limit: exactly the two v2 jobs were delivered since before
+        // the upsert, and nothing is delayed, waiting or prioritized, so the upsert made no
+        // extra job. A third would be due within three intervals: the probe runs 2000 ms later.
+        await assertDeliveries(
+          nr,
+          $,
+          from,
+          jobs.map((job) => job.id),
+          2000,
+        );
+        await assertNothingPending(producer);
+        await request(nr, $, "cmd", {
+          cmd: "removeJobScheduler",
+          schedulerId: "up-1",
+        });
+      });
+    },
+  );
+
+  // Case 8
+  liveTest(
+    adapter,
+    "scheduler removeJobScheduler removes the delayed job and stops deliveries",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-remove");
+      const queueName = "sched-remove";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        // The first job runs at S. The second is 4 s later, so it is still delayed when the
+        // scheduler is removed right after the first delivery (4 s of margin).
+        const from = await cursorAfterFence(nr, $);
+        const startDate = Date.now() + 3000;
+        const [[firstRun], upserted] = await Promise.all([
+          collect(nr, $("run-out"), 1, { ms: 20000, after: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "rm-1",
+            repeat: { every: 4000, startDate },
+            template,
+          }),
+        ]);
+        const first = Number(upserted.payload.id.split(":").at(-1));
+        assert.equal(first, startDate);
+        const nextId = `repeat:rm-1:${first + 4000}`;
+        assert.deepEqual(
+          (await delayedJobs(producer)).map((job) => job.id),
+          [nextId],
+        );
+
+        const removed = await request(nr, $, "cmd", {
+          cmd: "removeJobScheduler",
+          schedulerId: "rm-1",
+        });
+        assert.equal(removed.payload, true);
+        assert.equal(await producer.getJobSchedulersCount(), 0);
+        assert.ok((await producer.getJobScheduler("rm-1")) === undefined);
+        await assertJobGone(producer, nextId);
+        assert.deepEqual(await delayedJobs(producer), []);
+        // The removed job would have been due 4000 ms after the first: the probe runs 5000 ms later.
+        await assertDeliveries(nr, $, from, [firstRun.data.msg.job.id], 5000);
+      });
+    },
+  );
+
+  // Case 9
+  fullTest(
+    adapter,
+    "scheduler a failing iteration with attempts exhausted does not stop the series",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-fail");
+      const queueName = "sched-fail";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, {
+            completionMode: "manual",
+          }),
+        );
+        const from = await cursorAfterFence(nr, $);
+        const [first] = await Promise.all([
+          nextFrom(nr, $("run-out"), { seq: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "fail-1",
+            repeat: { every: 500, limit: 3 },
+            template: {
+              name: "tick",
+              data: { n: 1 },
+              opts: {
+                attempts: 1,
+                removeOnFail: false,
+                removeOnComplete: false,
+              },
+            },
+          }),
+        ]);
+        // The first iteration fails for good; the second and third must still arrive, so the
+        // scheduler makes a job after the failed one.
+        const [second] = await Promise.all([
+          nextFrom(nr, $("run-out"), first),
+          nr.send($("job-in"), {
+            ...first.data.msg,
+            cmd: "fail",
+            error: "iteration failed",
+          }),
+        ]);
+        const [third] = await Promise.all([
+          nextFrom(nr, $("run-out"), second),
+          request(nr, $, "job", {
+            ...second.data.msg,
+            cmd: "complete",
+            result: "second done",
+          }),
+        ]);
+        const ids = [first, second, third].map((rec) => rec.data.msg.job.id);
+        assert.equal(new Set(ids).size, 3);
+        // The probe's activation proves the third iteration is final (concurrency 1).
+        const [probe] = await Promise.all([
+          nextFrom(nr, $("run-out"), third),
+          request(nr, $, "job", {
+            ...third.data.msg,
+            cmd: "complete",
+            result: "third done",
+          }),
+          request(nr, $, "cmd", { cmd: "add", payload: "settled probe" }),
+        ]);
+        const failed = await producer.getJob(ids[0]);
+        assert.equal(await failed.getState(), "failed");
+        assert.equal(failed.failedReason, "iteration failed");
+        for (const id of ids.slice(1)) {
+          const done = await producer.getJob(id);
+          assert.equal(await done.getState(), "completed", id);
+        }
+        assert.equal(
+          (await storedScheduler(producer, "fail-1")).iterationCount,
+          3,
+        );
+        await request(nr, $, "job", {
+          ...probe.data.msg,
+          cmd: "complete",
+          result: "probe done",
+        });
+      });
+    },
+  );
+
+  // Case 10
+  fullTest(
+    adapter,
+    "scheduler manual acknowledgement settles each iteration through bullmq job",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-manual");
+      const queueName = "sched-manual";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, {
+            completionMode: "manual",
+          }),
+        );
+        const from = await cursorAfterFence(nr, $);
+        const [first] = await Promise.all([
+          nextFrom(nr, $("run-out"), { seq: from }),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "manual-1",
+            repeat: { every: 500, limit: 3 },
+            template: {
+              name: "tick",
+              data: { n: 1 },
+              opts: { removeOnComplete: false },
+            },
+          }),
+        ]);
+        const activations = [first];
+        for (const n of [1, 2]) {
+          // Concurrency 1: the next activation arrives only after this one is settled.
+          const [next] = await Promise.all([
+            nextFrom(nr, $("run-out"), activations.at(-1)),
+            request(nr, $, "job", {
+              ...activations.at(-1).data.msg,
+              cmd: "complete",
+              result: `done-${n}`,
+            }),
+          ]);
+          activations.push(next);
+        }
+        const [probe] = await Promise.all([
+          nextFrom(nr, $("run-out"), activations.at(-1)),
+          request(nr, $, "job", {
+            ...activations.at(-1).data.msg,
+            cmd: "complete",
+            result: "done-3",
+          }),
+          request(nr, $, "cmd", { cmd: "add", payload: "settled probe" }),
+        ]);
+        const ids = activations.map((rec) => rec.data.msg.job.id);
+        assert.equal(new Set(ids).size, 3);
+        for (const [index, id] of ids.entries()) {
+          const job = await producer.getJob(id);
+          assert.equal(await job.getState(), "completed", id);
+          assert.equal(job.returnvalue, `done-${index + 1}`);
+        }
+        assert.equal(
+          (await storedScheduler(producer, "manual-1")).iterationCount,
+          3,
+        );
+        await request(nr, $, "job", {
+          ...probe.data.msg,
+          cmd: "complete",
+          result: "probe done",
+        });
+      });
+    },
+  );
+
+  // Case 11
+  fullTest(
+    adapter,
+    "scheduler survives a redeploy and a Node-RED restart, and a re-upsert adds no duplicate",
+    { timeout: 120000 },
+    async ({ store }) => {
+      const $ = scope("sched-keep");
+      const queueName = "sched-keep";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        const producerFlow = () =>
+          schedulerFlow(adapter, store, $, queueName, { runs: [] });
+        const startDate = Date.now() + 3600000;
+        const heldId = `repeat:keep-1:${startDate}`;
+        // The first Node-RED process creates the schedulers and is then closed (SIGTERM, which
+        // closes every node); a second, fresh process runs them. Neither is the shared child.
+        const creator = await startNodeRed();
+        let closed = false;
+        try {
+          await creator.deploy(producerFlow());
+          const upsertHeld = () =>
+            request(creator, $, "cmd", {
+              cmd: "upsertJobScheduler",
+              schedulerId: "keep-1",
+              repeat: { every: 3600000, startDate },
+              template,
+            });
+          await upsertHeld();
+
+          // A redeploy replaces every node; the store keeps the scheduler and its job.
+          await creator.deploy(producerFlow());
+          assert.equal(await producer.getJobSchedulersCount(), 1);
+          assert.deepEqual(
+            (await delayedJobs(producer)).map((job) => job.id),
+            [heldId],
+          );
+          // The same upsert after the redeploy replaces the job instead of adding one.
+          await upsertHeld();
+          assert.equal(await producer.getJobSchedulersCount(), 1);
+          assert.deepEqual(
+            (await delayedJobs(producer)).map((job) => job.id),
+            [heldId],
+          );
+
+          // A series created while no worker runs waits in the store.
+          await request(creator, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "keep-2",
+            repeat: { every: 500, limit: 3 },
+            template,
+          });
+          await creator.stop();
+          closed = true;
+        } finally {
+          if (!closed) {
+            await creator.stop();
+          }
+        }
+
+        // The close of the first process left both schedulers and their jobs in the store.
+        assert.equal(await producer.getJobSchedulersCount(), 2);
+        assert.deepEqual(
+          (await delayedJobs(producer)).map((job) => job.id),
+          [heldId],
+        );
+        assert.equal(
+          (await storedScheduler(producer, "keep-2")).iterationCount,
+          1,
+        );
+        const waiting = await producer.getJobCounts("waiting", "prioritized");
+        assert.equal(waiting.waiting + waiting.prioritized, 1);
+
+        // A fresh process delivers the series from the start.
+        const restarted = await startNodeRed();
+        try {
+          await restarted.deploy(schedulerFlow(adapter, store, $, queueName));
+          const records = await collect(restarted, $("run-out"), 3, {
+            ms: 30000,
+          });
+          assert.deepEqual(
+            records.map((rec) => rec.data.msg.job.opts.repeat.count),
+            [1, 2, 3],
+          );
+          for (const { data } of records) {
+            assert.ok(data.msg.job.id.startsWith("repeat:keep-2:"));
+            assert.deepEqual(plain(data.msg.payload), template.data);
+          }
+        } finally {
+          await restarted.stop();
+        }
+        assert.equal(await producer.getJobSchedulersCount(), 2);
+        assert.equal(
+          (await storedScheduler(producer, "keep-2")).iterationCount,
+          3,
+        );
+        assert.deepEqual(
+          (await delayedJobs(producer)).map((job) => job.id),
+          [heldId],
+        );
+      });
+    },
+  );
+
+  // Case 12
+  fullTest(
+    adapter,
+    "scheduler pause holds the series and resume delivers it",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-pause");
+      const queueName = "sched-pause";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(schedulerFlow(adapter, store, $, queueName));
+        await request(nr, $, "cmd", { cmd: "pause" });
+        await request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId: "pause-1",
+          repeat: { every: 500, limit: 2 },
+          template,
+        });
+        assert.equal(
+          (await request(nr, $, "cmd", { cmd: "isPaused" })).payload,
+          true,
+        );
+        // The first job (prioritized by the template) is created and held; no second one exists
+        // before it starts.
+        const held = await producer.getJobs([
+          "paused",
+          "waiting",
+          "prioritized",
+        ]);
+        assert.deepEqual(
+          held.map((job) => job.id.startsWith("repeat:pause-1:")),
+          [true],
+        );
+        assert.equal(
+          (await storedScheduler(producer, "pause-1")).iterationCount,
+          1,
+        );
+        const fenced = await logFence(nr, $("fence"));
+        assert.deepEqual(
+          nr
+            .history(0, fenced)
+            .filter(
+              (rec) => rec.kind === "debug" && rec.data.id === $("run-out"),
+            ),
+          [],
+        );
+
+        const from = nr.mark();
+        const [records] = await Promise.all([
+          collect(nr, $("run-out"), 2, { ms: 20000, after: from }),
+          request(nr, $, "cmd", { cmd: "resume" }),
+        ]);
+        assert.deepEqual(
+          records.map((rec) => rec.data.msg.job.opts.repeat.count),
+          [1, 2],
+        );
+        assert.equal(
+          (await storedScheduler(producer, "pause-1")).iterationCount,
+          2,
+        );
+      });
+    },
+  );
+
+  // Case 13
+  fullTest(
+    adapter,
+    "scheduler with two bullmq run nodes on one queue processes each iteration once",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-two");
+      const queueName = "sched-two";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        // Two manual workers with concurrency 1, each with its own debug output.
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, {
+            completionMode: "manual",
+            runs: ["run", "run2"],
+            ownOutputs: true,
+          }),
+        );
+        await Promise.all(
+          ["run", "run2"].map((name) =>
+            nr.waitFor("status", statusIs($(name), "connected")),
+          ),
+        );
+        const outs = [$("run-out"), $("run2-out")];
+        const activation = (after) =>
+          nr.waitFor("debug", (d) => outs.includes(d.id), {
+            after,
+            ms: 20000,
+          });
+        const settle = (rec) =>
+          request(nr, $, "job", {
+            ...rec.data.msg,
+            cmd: "complete",
+            result: "done",
+          });
+
+        const from = await cursorAfterFence(nr, $);
+        const [first] = await Promise.all([
+          activation(from),
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "two-1",
+            repeat: { every: 500, limit: 6 },
+            template,
+          }),
+        ]);
+        // The first worker holds its job unsettled, so the next iteration must go to the
+        // other worker: it is live.
+        const second = await activation(first.seq);
+        assert.deepEqual(
+          [first, second].map((rec) => rec.data.id).sort(),
+          [...outs].sort(),
+        );
+        // Settle the oldest held job, take the next activation, and so on: six in all.
+        const records = [first, second];
+        const held = [first, second];
+        while (records.length < 6) {
+          const [next] = await Promise.all([
+            activation(records.at(-1).seq),
+            settle(held.shift()),
+          ]);
+          records.push(next);
+          held.push(next);
+        }
+        await Promise.all(held.map(settle));
+
+        const ids = records.map((rec) => rec.data.msg.job.id);
+        assert.equal(new Set(ids).size, 6, ids.join(" "));
+        // Two workers may publish out of slot order, so only the set of ids is checked: six
+        // distinct iterations of the one scheduler.
+        const prefix = ids[0].slice(0, ids[0].lastIndexOf(":") + 1);
+        assert.ok(
+          ids.every((id) => id.startsWith(prefix)),
+          ids.join(" "),
+        );
+        // Two probe jobs close the window. Each worker holds one unsettled (concurrency 1), so
+        // both are delivered only when both workers have finished their last scheduler job:
+        // the store transitions are done, and a seventh scheduler job, delivered or not, would
+        // show in the counts below.
+        const isProbe = (d) =>
+          outs.includes(d.id) && typeof d.msg.payload === "string";
+        const probeFrom = nr.mark();
+        const probes = nr.waitFor("debug", isProbe, {
+          after: probeFrom,
+          ms: 20000,
+          sequence: [isProbe],
+        });
+        await Promise.all([
+          probes,
+          ...["probe-a", "probe-b"].map((name) =>
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: name,
+              jobopts: { priority: TEMPLATE_PRIORITY },
+            }),
+          ),
+        ]);
+        const counts = await producer.getJobCounts(
+          "active",
+          "completed",
+          "failed",
+          "waiting",
+          "prioritized",
+          "delayed",
+        );
+        assert.deepEqual(plain(counts), {
+          active: 2,
+          completed: 6,
+          failed: 0,
+          waiting: 0,
+          prioritized: 0,
+          delayed: 0,
+        });
+        const probeRecords = nr
+          .history(probeFrom)
+          .filter((rec) => rec.kind === "debug" && isProbe(rec.data));
+        await Promise.all(probeRecords.map(settle));
+        // Nothing beyond the six scheduler jobs was delivered to either worker.
+        const end = await logFence(nr, $("fence"));
+        assert.equal(
+          nr
+            .history(from, end)
+            .filter(
+              (rec) =>
+                rec.kind === "debug" &&
+                outs.includes(rec.data.id) &&
+                typeof rec.data.msg.payload !== "string",
+            ).length,
+          6,
+        );
+        assert.equal(
+          (await storedScheduler(producer, "two-1")).iterationCount,
+          6,
+        );
+      });
+    },
+  );
+
+  // Case 14
+  liveTest(
+    adapter,
+    "scheduler rejects a missing id, Bull v4 fields, pattern with every and a bad cron string",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-error");
+      const queueName = "sched-error";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, { runs: [] }),
+        );
+        const upsert = (fields) =>
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "bad-1",
+            template,
+            ...fields,
+          });
+        await assert.rejects(
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            repeat: { every: 500 },
+          }),
+          /A scheduler id is required/,
+        );
+        await assert.rejects(
+          upsert({ repeat: { cron: "* * * * *" } }),
+          /requires BullMQ v6 repeat\.pattern and repeat\.tz fields/,
+        );
+        await assert.rejects(
+          upsert({ repeat: { every: 500, utc: true } }),
+          /requires BullMQ v6 repeat\.pattern and repeat\.tz fields/,
+        );
+        await assert.rejects(
+          upsert({ repeat: { pattern: "* * * * *", every: 500 } }),
+          /Both \.pattern and \.every options are defined/,
+        );
+        await assert.rejects(
+          upsert({ repeat: { pattern: "99 99 * * *" } }),
+          /Constraint error|Validation error/,
+        );
+        // Each failure left nothing behind.
+        assert.equal(await producer.getJobSchedulersCount(), 0);
+        const counts = await producer.getJobCounts(
+          "delayed",
+          "waiting",
+          "active",
+        );
+        assert.deepEqual(plain(counts), { delayed: 0, waiting: 0, active: 0 });
+      });
+    },
+  );
+
+  // The example flow: each supported msg.repeat field is accepted and stored.
+  fullTest(
+    adapter,
+    "scheduler example flow upserts every supported msg.repeat field",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-example");
+      const queueName = "sched-example";
+      const example = readExampleFlow("examples/repeatable_jobs.json");
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, { runs: [] }),
+        );
+        const fields = [
+          "pattern",
+          "every",
+          "tz",
+          "startDate",
+          "endDate",
+          "limit",
+          "immediately",
+          "offset",
+        ];
+        for (const field of fields) {
+          const reply = await request(
+            nr,
+            $,
+            "cmd",
+            messageFromExampleFunction(example, `fn-repeat-field-${field}`, {}),
+          );
+          assert.equal(reply.payload.name, "default", field);
+        }
+        assert.equal(await producer.getJobSchedulersCount(), 8);
+        const read = (field) => storedScheduler(producer, `example-${field}`);
+        assert.equal((await read("pattern")).pattern, "0 9 * * *");
+        assert.equal((await read("every")).every, 5000);
+        assert.equal((await read("tz")).tz, "Asia/Tokyo");
+        assert.equal(
+          (await read("startDate")).startDate,
+          Date.parse("2030-01-01T00:00:00Z"),
+        );
+        // endDate is computed by the example: 30 days from the click.
+        const endDate = (await read("endDate")).endDate;
+        assert.ok(
+          Math.abs(endDate - (Date.now() + 30 * DAY_MS)) < 60000,
+          `endDate ${endDate}`,
+        );
+        assert.equal((await read("limit")).limit, 10);
+        assert.equal((await read("immediately")).pattern, "0 0 1 1 *");
+        assert.equal((await read("offset")).offset, 3000);
+      });
+    },
+  );
+
+  // The delayed-job example, deployed as shipped (only the connection comes from the adapter).
+  // Its Inject nodes are driven in order; each reply or delivery is read from its debug node.
+  fullTest(
+    adapter,
+    "delayed jobs example flow adds, reads, moves, promotes and steps a job",
+    { timeout: 90000 },
+    async ({ store, nr }) => {
+      const example = readExampleFlow("examples/delayed_jobs.json");
+      const queues = example.filter(
+        (node) => node.type === "bullmq-queue-server",
+      );
+      assert.equal(queues.length, 2);
+      const exampleNodes = example.map((node) =>
+        node.type === "bullmq-queue-server"
+          ? {
+              ...node,
+              ...queueNode(
+                adapter,
+                store,
+                node.id,
+                `${node.name}-${adapter.name}`,
+              ),
+            }
+          : node,
+      );
+      await withProducer(
+        adapter,
+        store,
+        `delaycasts-${adapter.name}`,
+        async (producer) => {
+          await nr.deploy(exampleNodes);
+          // Fires an Inject node and returns the next message of a debug node.
+          const fire = async (injectId, debugId = "debug-delay-result") => {
+            const [rec] = await Promise.all([
+              nr.waitFor("debug", (d) => d.id === debugId, {
+                after: nr.mark(),
+                ms: 20000,
+              }),
+              nr.inject(injectId),
+            ]);
+            return rec.data.msg;
+          };
+          const added = await fire("inject-delay-add");
+          assert.equal(added.payload.id, "delayed-report");
+          assert.equal(added.payload.delay, 600000);
+          assert.equal((await fire("inject-delay-state")).payload, "delayed");
+          const listed = await fire("inject-delay-list");
+          assert.deepEqual(
+            listed.payload.map((job) => job.id),
+            ["delayed-report"],
+          );
+
+          const changed = await fire("inject-delay-change");
+          assert.equal(changed.payload.delay, 300000);
+          const storedJob = await producer.getJob("delayed-report");
+          const storedDelay = storedJob.delay;
+          const storedState = await storedJob.getState();
+          assert.equal(storedDelay, 300000);
+          assert.equal(storedState, "delayed");
+
+          // promoteJob: the worker delivers the job now.
+          const [ran] = await Promise.all([
+            nr.waitFor("debug", (d) => d.id === "debug-delay-worker", {
+              after: nr.mark(),
+              ms: 20000,
+            }),
+            fire("inject-delay-promote"),
+          ]);
+          assert.equal(ran.data.msg.payload, "report");
+          assert.equal(ran.data.msg.job.id, "delayed-report");
+
+          // promoteJobs: the same, for every delayed job. A second job id is used: the first job may
+          // not be removed yet, and BullMQ ignores an add whose id still exists.
+          await fire("inject-delay-add-second");
+          const [ranAll] = await Promise.all([
+            nr.waitFor("debug", (d) => d.id === "debug-delay-worker", {
+              after: nr.mark(),
+              ms: 20000,
+            }),
+            fire("inject-delay-promote-all"),
+          ]);
+          assert.equal(ranAll.data.msg.payload, "report");
+          assert.equal(ranAll.data.msg.job.id, "delayed-report-2");
+          assert.deepEqual(await delayedJobs(producer), []);
+
+          // The step job: delivered twice, the second time at the recorded step.
+          const from = nr.mark();
+          const [steps] = await Promise.all([
+            collect(nr, "debug-step-output", 2, { after: from, ms: 30000 }),
+            nr.inject("inject-step-add"),
+          ]);
+          const [first, second] = steps.map((rec) => rec.data.msg);
+          assert.equal(first.job.data.step, "first");
+          assert.equal(first.payload, true);
+          assert.equal(second.job.data.step, "second");
+          assert.equal(second.payload, "step two done");
+          const stepProducer = adapter.inspectorQueue(
+            `delaysteps-${adapter.name}`,
+            store,
+          );
+          stepProducer.on("error", () => {});
+          try {
+            const order = await stepProducer.getJob(second.job.id);
+            assert.deepEqual(plain(order.data), { step: "second" });
+          } finally {
+            await stepProducer.close();
+          }
+        },
+      );
+    },
+  );
+
+  // The scheduler lifecycle example, deployed as shipped.
+  fullTest(
+    adapter,
+    "scheduler lifecycle example flow upserts, changes, limits and removes a scheduler",
+    { timeout: 90000 },
+    async ({ store, nr }) => {
+      const example = readExampleFlow("examples/job_scheduler_lifecycle.json");
+      const queueName = `schedulercasts-${adapter.name}`;
+      const exampleNodes = example.map((node) =>
+        node.type === "bullmq-queue-server"
+          ? { ...node, ...queueNode(adapter, store, node.id, queueName) }
+          : node,
+      );
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(exampleNodes);
+        const delivery = (payload, after) =>
+          nr.waitFor(
+            "debug",
+            (d) =>
+              d.id === "debug-lifecycle-delivery" && d.msg.payload === payload,
+            { after, ms: 30000 },
+          );
+        const result = async (injectId) => {
+          const [rec] = await Promise.all([
+            nr.waitFor("debug", (d) => d.id === "debug-lifecycle-result", {
+              after: nr.mark(),
+              ms: 20000,
+            }),
+            nr.inject(injectId),
+          ]);
+          return rec.data.msg;
+        };
+
+        // Version 1 delivers twice.
+        const [firstV1] = await Promise.all([
+          delivery("version 1", nr.mark()),
+          result("inject-lifecycle-every"),
+        ]);
+        await delivery("version 1", firstV1.seq);
+
+        // The same id with new data: the deliveries change and no second scheduler appears.
+        const [firstV2] = await Promise.all([
+          delivery("version 2", nr.mark()),
+          result("inject-lifecycle-change"),
+        ]);
+        assert.equal(firstV2.data.msg.job.name, "heartbeat");
+        await delivery("version 2", firstV2.seq);
+        assert.equal(await producer.getJobSchedulersCount(), 1);
+        const pending = await delayedJobs(producer);
+        assert.ok(pending.length <= 1);
+        assert.deepEqual(
+          pending.map((job) => job.data),
+          pending.map(() => ({ payload: "version 2" })),
+        );
+
+        // Remove right after a delivery. A late start can bring the next job close, so one
+        // heartbeat may still run (checked below).
+        const removeFrom = nr.mark();
+        const removed = await result("inject-lifecycle-remove");
+        assert.equal(removed.payload, true);
+        assert.equal(await producer.getJobSchedulersCount(), 0);
+        assert.deepEqual(await delayedJobs(producer), []);
+
+        // A limited scheduler delivers twice. Its deliveries are the later positive event:
+        // none of the records since the removal is a heartbeat.
+        const [secondLimited] = await Promise.all([
+          (async () => {
+            const one = await delivery("limited", removeFrom);
+            return delivery("limited", one.seq);
+          })(),
+          result("inject-lifecycle-limit"),
+        ]);
+        const delivered = nr
+          .history(removeFrom, secondLimited.seq)
+          .filter(
+            (rec) =>
+              rec.kind === "debug" &&
+              rec.data.id === "debug-lifecycle-delivery",
+          )
+          .map((rec) => rec.data.msg.payload);
+        // A heartbeat claimed just before the remove still runs; at most one, and only
+        // before the limited deliveries.
+        if (delivered[0] === "version 2") delivered.shift();
+        assert.deepEqual(delivered, ["limited", "limited"]);
+        const read = await result("inject-lifecycle-read");
+        assert.equal(read.payload.iterationCount, 2);
+        assert.equal(read.payload.limit, 2);
+        // The store is the authority: the removed scheduler and its job are gone, and the
+        // limited one left nothing pending. A catch-up on a late start can put a due time
+        // beyond the second limited delivery, so the delivery window above is only a second
+        // check.
+        assert.equal(await producer.getJobSchedulersCount(), 1);
+        assert.ok(
+          (await producer.getJobScheduler("lifecycle-heartbeat")) === undefined,
+        );
+        await assertNothingPending(producer);
+        // The remove step for the limited scheduler makes the walkthrough repeatable.
+        const clearedLimited = await result("inject-lifecycle-remove-limited");
+        assert.equal(clearedLimited.payload, true);
+        assert.equal(await producer.getJobSchedulersCount(), 0);
+      });
+    },
+  );
+
+  // Case 15
+  fullTest(
+    adapter,
+    "scheduler getJobScheduler and getJobSchedulers return the stored fields",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-read");
+      const queueName = "sched-read";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, { runs: [] }),
+        );
+        // Two days, so the next daily cron slot is always before endDate, even across midnight.
+        const endDate = Date.now() + 2 * DAY_MS;
+        const upsert = (schedulerId, repeat) =>
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId,
+            repeat,
+            template,
+          });
+        const before = Date.now();
+        await upsert("read-every", { every: 3600000, limit: 5, endDate });
+        await upsert("read-cron", {
+          pattern: "0 9 * * *",
+          tz: "Asia/Tokyo",
+          limit: 3,
+          endDate,
+        });
+        const after = Date.now();
+
+        const rawFields = async (id) => {
+          const raw = await producer.getJobScheduler(id);
+          return Object.fromEntries(
+            [
+              "key",
+              "name",
+              "next",
+              "iterationCount",
+              "every",
+              "pattern",
+              "limit",
+              "offset",
+              "tz",
+              "startDate",
+              "endDate",
+            ]
+              .filter((field) => raw[field] !== undefined)
+              .map((field) => [field, raw[field]]),
+          );
+        };
+        const stored = {
+          "read-every": await rawFields("read-every"),
+          "read-cron": await rawFields("read-cron"),
+        };
+        // The raw store fields, checked against the values sent.
+        assert.equal(stored["read-every"].every, 3600000);
+        assert.equal(stored["read-every"].limit, 5);
+        assert.equal(stored["read-every"].endDate, endDate);
+        assert.equal(stored["read-every"].iterationCount, 1);
+        assert.equal(stored["read-cron"].pattern, "0 9 * * *");
+        assert.equal(stored["read-cron"].tz, "Asia/Tokyo");
+        assert.equal(stored["read-cron"].limit, 3);
+        assert.equal(stored["read-cron"].endDate, endDate);
+        assert.equal(stored["read-cron"].iterationCount, 1);
+        // An every scheduler's first job is due at once; the cron one at 09:00 Tokyo (00:00 UTC).
+        assert.ok(
+          stored["read-every"].next >= before - 100 &&
+            stored["read-every"].next <= after + 100,
+          `every next ${stored["read-every"].next}`,
+        );
+        assert.ok(
+          [nextUtcHour(before, 0), nextUtcHour(after, 0)].includes(
+            stored["read-cron"].next,
+          ),
+          `cron next ${stored["read-cron"].next}`,
+        );
+
+        // The commands return those raw fields, field by field.
+        for (const id of ["read-every", "read-cron"]) {
+          const one = await request(nr, $, "cmd", {
+            cmd: "getJobScheduler",
+            schedulerId: id,
+          });
+          assert.deepEqual(asJson(one.payload), stored[id]);
+        }
+        const all = await request(nr, $, "cmd", { cmd: "getJobSchedulers" });
+        assert.deepEqual(
+          asJson(all.payload).sort((a, b) => a.key.localeCompare(b.key)),
+          [stored["read-cron"], stored["read-every"]],
+        );
+        const count = await request(nr, $, "cmd", {
+          cmd: "getJobSchedulersCount",
+        });
+        assert.equal(count.payload, 2);
+      });
     },
   );
 }

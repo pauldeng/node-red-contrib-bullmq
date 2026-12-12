@@ -317,6 +317,41 @@ test(
       });
       assert.equal(removed.payload, true);
 
+      // An `every` scheduler delivers a job on this topology: armed before the upsert, with
+      // its own cursor. The template data reaches the worker and the job carries the id.
+      const beforeEvery = nr.mark();
+      const [everyRun, everyScheduled] = await Promise.all([
+        // Only this scheduler's job: a late delivery of the cron scheduler above is not it.
+        nr.waitFor(
+          "debug",
+          (d) =>
+            d.id === $("run-out") &&
+            d.msg.job?.id.startsWith("repeat:deployment-every:"),
+          { ms: 20000, after: beforeEvery },
+        ),
+        request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId: "deployment-every",
+          repeat: { every: 500, limit: 1 },
+          template: {
+            name: "tick",
+            data: { payload: "every delivery" },
+            opts: { removeOnComplete: true },
+          },
+        }),
+      ]);
+      assert.equal(everyScheduled.payload.name, "tick");
+      assert.equal(everyRun.data.msg.payload, "every delivery");
+      assert.equal(everyRun.data.msg.job.name, "tick");
+      assert.ok(
+        everyRun.data.msg.job.id.startsWith("repeat:deployment-every:"),
+      );
+      const everyRemoved = await request(nr, $, "cmd", {
+        cmd: "removeJobScheduler",
+        schedulerId: "deployment-every",
+      });
+      assert.equal(everyRemoved.payload, true);
+
       // cancelJob aborts each live retry attempt: the flow cancels both attempts of the job.
       // The events node reports each final failure; a wait is armed before the command that
       // causes it, with a cursor, and matches the job's explicit id.
