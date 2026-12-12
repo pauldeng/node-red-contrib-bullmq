@@ -16,10 +16,11 @@ const vm = require("node:vm");
 
 const { serializeJob } = require("../lib/serialization");
 const { serializeScheduler } = require("../lib/scheduler");
-const { debug, flow } = require("./helpers/flows");
+const { debug, fence, flow } = require("./helpers/flows");
 const {
   collect,
   createLiveSuite,
+  logFence,
   proveEventsLive,
   request,
   scope,
@@ -149,6 +150,117 @@ function queueNode(adapter, store, id, name, extra = {}) {
   return {
     ...adapter.queueConfig(id, name, store, extra),
     credentials: adapter.credentials(store).queue,
+  };
+}
+
+// The flow of the acknowledgement tests: a manual worker, a bullmq job node that takes its
+// action from msg.cmd, and an events node that reports each job's outcome.
+function ackFlow(adapter, store, $, queueName) {
+  return flow(
+    queueNode(adapter, store, $("queue"), queueName),
+    through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+    {
+      id: $("events"),
+      type: "bullmq events",
+      queue: $("queue"),
+      // "delayed" exists only for the subscription probe.
+      events: "delayed,completed,failed",
+      wires: [[$("events-out")]],
+    },
+    debug($("events-out")),
+    {
+      id: $("run"),
+      type: "bullmq run",
+      queue: $("queue"),
+      completionMode: "manual",
+      ackTimeout: 300000,
+      concurrency: 1,
+      wires: [[$("active")]],
+    },
+    debug($("active")),
+    through($, "job", { type: "bullmq job", action: "complete" }),
+    fence($("fence")),
+  );
+}
+
+// Every wait is armed before the request that triggers it.
+function ackHelpers(nr, $, inspector) {
+  const nextActivation = async (jobId) =>
+    (
+      await nr.waitFor(
+        "debug",
+        (d) => d.id === $("active") && d.msg.bull.jobId === jobId,
+        { after: nr.mark() },
+      )
+    ).data.msg;
+  const finished = (jobId, event) =>
+    nr.waitFor(
+      "debug",
+      (d) =>
+        d.id === $("events-out") &&
+        d.msg.topic === event &&
+        String(d.msg.payload.jobId) === jobId,
+      { after: nr.mark() },
+    );
+  const act = (active, cmd, fields = {}) =>
+    request(nr, $, "job", { ...active, cmd, ...fields });
+  return {
+    nextActivation,
+    finished,
+    act,
+    async activate(jobId, jobData = { payload: jobId }) {
+      const [msg] = await Promise.all([
+        nextActivation(jobId),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          jobData,
+          jobopts: { jobId, removeOnComplete: false, removeOnFail: false },
+        }),
+      ]);
+      return msg;
+    },
+    async state(jobId) {
+      const job = await inspector.getJob(jobId);
+      return await job.getState();
+    },
+    // Completing proves the acknowledgement was still open.
+    async complete(active, jobId) {
+      await Promise.all([
+        finished(jobId, "completed"),
+        act(active, "complete", { result: "done" }),
+      ]);
+      const job = await inspector.getJob(jobId);
+      assert.equal(await job.getState(), "completed");
+    },
+    // BullMQ finishes a step transition only if the worker's failure handling finds the lock
+    // released; any other settlement makes the worker emit "error", which logs [error] and turns
+    // the run node red. The caller has already proved the handling ended (the worker took
+    // another job). Checks the records since `start`.
+    async assertRunHealthy(start) {
+      const end = await logFence(nr, $("fence"));
+      const window = nr.history(start, end);
+      assert.deepEqual(
+        window
+          .filter((r) => r.kind === "log" && r.data.includes("[error]"))
+          .map((r) => r.data),
+        [],
+      );
+      assert.deepEqual(
+        window
+          .filter(
+            (r) =>
+              r.kind === "status" &&
+              r.id === $("run") &&
+              r.data.text === "disconnected",
+          )
+          .map((r) => r.data.text),
+        [],
+      );
+    },
+    // A settled acknowledgement is gone from the registry.
+    async assertSettled(active) {
+      await assert.rejects(act(active, "complete"), /Missing, stale/);
+    },
   };
 }
 
@@ -750,6 +862,131 @@ for (const adapter of ADAPTERS) {
         payload: "done",
       });
       assert.equal(completed.payload, "done");
+    },
+  );
+
+  // The acknowledgement of a manual job, observed in the store: each action either settles it
+  // (a further action fails with "Missing, stale") or leaves it open (complete still works).
+  liveTest(
+    adapter,
+    "bullmq job step actions settle or keep open the acknowledgement",
+    { timeout: 90000 },
+    async ({ store, nr }) => {
+      const $ = scope("ackstep");
+      const queueName = "ackstepcasts";
+      const inspector = adapter.inspectorQueue(queueName, store);
+      inspector.on("error", () => {});
+      try {
+        await nr.deploy(ackFlow(adapter, store, $, queueName));
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await adapter.eventsObserver(store),
+          queue: queueName,
+        });
+        const ack = ackHelpers(nr, $, inspector);
+
+        // updateData persists the step and leaves the acknowledgement open.
+        let active = await ack.activate("upd", { step: "first" });
+        await ack.act(active, "updateData", { jobData: { step: "second" } });
+        assert.deepEqual((await inspector.getJob("upd")).data, {
+          step: "second",
+        });
+        assert.equal(await ack.state("upd"), "active");
+        await ack.complete(active, "upd");
+
+        // moveToDelayed without a delay fails and leaves the acknowledgement open.
+        active = await ack.activate("nodelay");
+        await assert.rejects(ack.act(active, "moveToDelayed"), /msg\.delay/);
+        assert.equal(await ack.state("nodelay"), "active");
+        await ack.complete(active, "nodelay");
+
+        // moveToWaitingChildren is not offered; the acknowledgement stays open.
+        active = await ack.activate("children");
+        await assert.rejects(
+          ack.act(active, "moveToWaitingChildren"),
+          /Unsupported bullmq job action/,
+        );
+        assert.equal(await ack.state("children"), "active");
+        await ack.complete(active, "children");
+
+        // moveToDelayed moves the job to delayed and settles the acknowledgement.
+        active = await ack.activate("later");
+        let start = nr.mark();
+        let reply = await ack.act(active, "moveToDelayed", { delay: 600000 });
+        assert.equal(reply.payload, true);
+        const later = await inspector.getJob("later");
+        assert.equal(await later.getState(), "delayed");
+        // The stored delay is the one asked for, less the time the request took.
+        assert.ok(
+          later.delay > 590000 && later.delay <= 600000,
+          `stored delay ${later.delay}`,
+        );
+        // The worker took another job, so it has finished with this one.
+        await ack.complete(await ack.activate("flush"), "flush");
+        await ack.assertRunHealthy(start);
+        await ack.assertSettled(active);
+        await later.remove();
+
+        // moveToWait returns the job to the queue (paused, so no worker takes it back at
+        // once) and settles the acknowledgement; resumed, the job gets a new one.
+        active = await ack.activate("again");
+        await inspector.pause();
+        start = nr.mark();
+        reply = await ack.act(active, "moveToWait");
+        assert.equal(reply.payload, true);
+        assert.equal(await ack.state("again"), "waiting");
+        const [resumed] = await Promise.all([
+          ack.nextActivation("again"),
+          inspector.resume(),
+        ]);
+        assert.notEqual(resumed.bull.ackId, active.bull.ackId);
+        await ack.assertRunHealthy(start);
+        await ack.assertSettled(active);
+        await ack.complete(resumed, "again");
+      } finally {
+        await inspector.close();
+      }
+    },
+  );
+
+  liveTest(
+    adapter,
+    "bullmq job cancelJob fails the job once and a settled acknowledgement cannot be cancelled",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("ackcancel");
+      const queueName = "ackcancelcasts";
+      const inspector = adapter.inspectorQueue(queueName, store);
+      inspector.on("error", () => {});
+      try {
+        await nr.deploy(ackFlow(adapter, store, $, queueName));
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await adapter.eventsObserver(store),
+          queue: queueName,
+        });
+        const ack = ackHelpers(nr, $, inspector);
+
+        // The reason of msg.reason reaches the store, and a complete racing in afterwards
+        // finds no acknowledgement and does not change the job.
+        let active = await ack.activate("cancelled");
+        const [, reply] = await Promise.all([
+          ack.finished("cancelled", "failed"),
+          ack.act(active, "cancelJob", { reason: "operator abort" }),
+        ]);
+        assert.equal(reply.payload, true);
+        const failed = await inspector.getJob("cancelled");
+        assert.equal(await failed.getState(), "failed");
+        assert.equal(failed.failedReason, "operator abort");
+        await ack.assertSettled(active);
+        assert.equal(await ack.state("cancelled"), "failed");
+
+        // A completed job's acknowledgement cannot be cancelled afterwards.
+        active = await ack.activate("done");
+        await ack.complete(active, "done");
+        await assert.rejects(ack.act(active, "cancelJob"), /Missing, stale/);
+        assert.equal(await ack.state("done"), "completed");
+      } finally {
+        await inspector.close();
+      }
     },
   );
 

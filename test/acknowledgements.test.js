@@ -19,6 +19,7 @@ function context(overrides = {}) {
   };
 }
 
+// K5: pure acknowledgement registry state machine.
 test("resolves the waiter with the completion value", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 0);
@@ -29,6 +30,7 @@ test("resolves the waiter with the completion value", async () => {
   assert.deepEqual(await settled, { ok: true });
 });
 
+// K5: pure acknowledgement registry state machine.
 test("rejects the waiter when the job fails", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 0);
@@ -39,6 +41,7 @@ test("rejects the waiter when the job fails", async () => {
   await assert.rejects(settled, /boom/);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("returns a completion that happened before waiting", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 0);
@@ -51,6 +54,7 @@ test("returns a completion that happened before waiting", async () => {
   );
 });
 
+// K5: pure acknowledgement registry state machine.
 test("throws a failure that happened before waiting", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 0);
@@ -63,6 +67,7 @@ test("throws a failure that happened before waiting", async () => {
   );
 });
 
+// K5: pure acknowledgement registry state machine.
 test("removes the entry from the registry after completion", async () => {
   const registry = new AcknowledgementRegistry();
   const { ackId, entry } = registry.create(context(), 0);
@@ -81,6 +86,7 @@ test("removes the entry from the registry after completion", async () => {
   assert.throws(() => registry.get(ackId), /Missing, stale/);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("removes the entry from the registry after failure", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 0);
@@ -92,6 +98,7 @@ test("removes the entry from the registry after failure", async () => {
   assert.equal(registry.entries.size, 0);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("removes the entry from the registry after a timeout", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), 10);
@@ -100,6 +107,7 @@ test("removes the entry from the registry after a timeout", async () => {
   assert.equal(registry.entries.size, 0);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("rejectByRunNode settles and drops every entry for that run node", async () => {
   const registry = new AcknowledgementRegistry();
   const first = registry.create(context({ job: { id: "a" } }), 0);
@@ -126,6 +134,7 @@ test("rejectByRunNode settles and drops every entry for that run node", async ()
   assert.equal(registry.entries.size, 0);
 });
 
+// K5: input parsing that does no I/O.
 test("parseAckTimeoutMs defaults empty, non-numeric, and negative values", () => {
   assert.equal(parseAckTimeoutMs(undefined), 300000);
   assert.equal(parseAckTimeoutMs(null), 300000);
@@ -135,16 +144,19 @@ test("parseAckTimeoutMs defaults empty, non-numeric, and negative values", () =>
   assert.equal(parseAckTimeoutMs(undefined, 1000), 1000);
 });
 
+// K5: input parsing that does no I/O.
 test("parseAckTimeoutMs keeps 0 so the timeout can be disabled", () => {
   assert.equal(parseAckTimeoutMs(0), 0);
   assert.equal(parseAckTimeoutMs("0"), 0);
 });
 
+// K5: input parsing that does no I/O.
 test("parseAckTimeoutMs accepts positive millisecond values", () => {
   assert.equal(parseAckTimeoutMs(5000), 5000);
   assert.equal(parseAckTimeoutMs("60000"), 60000);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("an ack timeout of 0 never settles on its own", async () => {
   const registry = new AcknowledgementRegistry();
   const { entry } = registry.create(context(), parseAckTimeoutMs(0));
@@ -166,6 +178,7 @@ test("an ack timeout of 0 never settles on its own", async () => {
   assert.equal(settledValue, "done");
 });
 
+// K5: pure acknowledgement registry state machine.
 test("create returns unique ack ids", () => {
   const registry = new AcknowledgementRegistry();
   const a = registry.create(context(), 0);
@@ -173,6 +186,7 @@ test("create returns unique ack ids", () => {
   assert.notEqual(a.ackId, b.ackId);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("does not leak entries under repeated completion", async () => {
   const registry = new AcknowledgementRegistry();
 
@@ -191,6 +205,7 @@ test("does not leak entries under repeated completion", async () => {
 
 // --- BullMQ v6 worker cancellation -----------------------------------------
 
+// K5: pure acknowledgement registry state machine.
 test("aborting the tracked signal rejects the acknowledgement with the abort reason and removes the entry", async () => {
   const registry = new AcknowledgementRegistry();
   const controller = new AbortController();
@@ -207,6 +222,7 @@ test("aborting the tracked signal rejects the acknowledgement with the abort rea
   assert.throws(() => registry.get(ackId), /Missing, stale/);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("settling removes the abort listener so completion never leaks a listener on the signal", async () => {
   const registry = new AcknowledgementRegistry();
   const controller = new AbortController();
@@ -221,6 +237,7 @@ test("settling removes the abort listener so completion never leaks a listener o
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
 
+// K5: pure acknowledgement registry state machine.
 test("a completion that lands before a late abort wins the race", async () => {
   const registry = new AcknowledgementRegistry();
   const controller = new AbortController();
@@ -233,42 +250,11 @@ test("a completion that lands before a late abort wins the race", async () => {
   assert.equal(await waiter, "done-first");
 });
 
-// --- "bullmq job" cancelJob / cancelAllJobs, wired through bull-queue.js -----
+// --- "bullmq job" cancelJob and the lock token, wired through bull-queue.js ---
+// Everything else the bullmq job node does is covered live (test/integration-standalone.test.js).
 
-class FakeWorker {
-  constructor() {
-    this.tracked = new Map();
-    this.cancelJobCalls = [];
-    this.cancelAllJobsCalls = [];
-  }
-
-  track(jobId, controller) {
-    this.tracked.set(jobId, controller);
-  }
-
-  // Mirrors bullmq's LockManager: abort the tracked controller and report
-  // whether a cancellable processor was found for that job id.
-  cancelJob(jobId, reason) {
-    this.cancelJobCalls.push({ jobId, reason });
-    const controller = this.tracked.get(jobId);
-    if (!controller) {
-      return false;
-    }
-    controller.abort(reason);
-    return true;
-  }
-
-  cancelAllJobs(reason) {
-    this.cancelAllJobsCalls.push(reason);
-    for (const controller of this.tracked.values()) {
-      controller.abort(reason);
-    }
-  }
-
-  // attachErrorListener() and the run node's ready/closed status wiring
-  // expect an EventEmitter-shaped worker.
-  on() {}
-}
+// A worker whose cancelJob finds no cancellable processor.
+const worker = { cancelJob: () => false, cancelAllJobs() {}, on() {} };
 
 function createRED(getQueueConfig) {
   const registered = new Map();
@@ -291,11 +277,9 @@ function createRED(getQueueConfig) {
   };
 }
 
-// Builds one "bullmq run" (manual mode, backed by a FakeWorker) and one
-// "bullmq job" node sharing the same acknowledgement registry that
-// registerBullMQNodes(RED) closes over -- exactly how a real flow wires them.
-function setupCancelHarness() {
-  const worker = new FakeWorker();
+// One "bullmq run" (manual mode) and one "bullmq job" node sharing the registry that
+// registerBullMQNodes(RED) closes over.
+function setupHarness() {
   let processor;
   const queueConfig = {
     config: { queueName: "cancelcasts" },
@@ -317,7 +301,7 @@ function setupCancelHarness() {
   RED.registered.get("bullmq run").constructor.call(runNode, {
     queue: "queue",
     completionMode: "manual",
-    ackTimeout: 0, // disable the ack timeout; tests settle explicitly
+    ackTimeout: 0,
   });
   const sent = [];
   runNode.send = (msg) => sent.push(msg);
@@ -325,25 +309,16 @@ function setupCancelHarness() {
   const jobNode = {};
   RED.registered.get("bullmq job").constructor.call(jobNode, {});
 
-  // Simulates BullMQ invoking the processor for a manual-mode job, tracking
-  // its AbortController on the FakeWorker the same way bullmq's LockManager
-  // would. Returns the ackId the run node sent downstream.
   function runJob(jobId, jobOverrides = {}) {
-    const controller = new AbortController();
-    worker.track(jobId, controller);
     const resultPromise = processor(
       { id: jobId, ...jobOverrides },
       "lock-token",
-      controller.signal,
+      new AbortController().signal,
     );
-    return { ackId: sent.at(-1).bull.ackId, controller, resultPromise };
+    return { ackId: sent.at(-1).bull.ackId, resultPromise };
   }
 
-  // Resolves when the bullmq job node calls its `done` callback, which is the
-  // node's own completion signal. Awaiting it replaces guessing at a delay:
-  // the actions that await a job method (moveToWait, moveToDelayed,
-  // updateData) settle a turn or more after emit() returns, and the ones that
-  // do not (complete, cancelJob) settle inside it.
+  // Resolves when the bullmq job node calls its `done` callback.
   function dispatch(msg) {
     const outputs = [];
     const { promise, resolve } = Promise.withResolvers();
@@ -351,230 +326,34 @@ function setupCancelHarness() {
       "input",
       msg,
       (m) => outputs.push(m),
-      (doneErr) => resolve({ outputs, doneErr, doneCalled: true }),
+      (doneErr) => resolve({ outputs, doneErr }),
     );
     return promise;
   }
 
-  return { processor, worker, runJob, dispatch };
+  return { runJob, dispatch };
 }
 
-test("the bullmq run processor declares arity 3 so BullMQ tracks a cancellable AbortController", () => {
-  const { processor } = setupCancelHarness();
-  assert.equal(
-    processor.length,
-    3,
-    "processor must declare (job, token, signal) or BullMQ never creates the AbortController",
-  );
-});
-
-test("cancelJob reaches the owning worker with the job id and the resolved reason", async () => {
-  const harness = setupCancelHarness();
+// K2: a live store cannot force BullMQ's cancelJob to return false.
+test("cancelJob treats a false result from BullMQ as an error and keeps the acknowledgement usable", async () => {
+  const harness = setupHarness();
   const { ackId, resultPromise } = harness.runJob("job-1");
 
   const result = await harness.dispatch({ cmd: "cancelJob", bull: { ackId } });
 
-  assert.deepEqual(harness.worker.cancelJobCalls, [
-    { jobId: "job-1", reason: "BullMQ job cancelled" },
-  ]);
-  assert.equal(result.outputs[0].payload, true);
-  assert.equal(result.doneCalled, true);
-  assert.equal(result.doneErr, undefined);
-  await assert.rejects(resultPromise, /BullMQ job cancelled/);
-});
-
-test("cancelJob uses msg.reason when the caller provides one", async () => {
-  const harness = setupCancelHarness();
-  const { ackId, resultPromise } = harness.runJob("job-1");
-
-  await harness.dispatch({
-    cmd: "cancelJob",
-    bull: { ackId },
-    reason: "operator abort",
-  });
-
-  assert.equal(harness.worker.cancelJobCalls[0].reason, "operator abort");
-  await assert.rejects(resultPromise, /operator abort/);
-});
-
-test("cancelJob treats a false result from BullMQ as an error", async () => {
-  const harness = setupCancelHarness();
-  const { ackId, resultPromise } = harness.runJob("job-1");
-  // No cancellable processor found for this job id.
-  harness.worker.tracked.delete("job-1");
-
-  const result = await harness.dispatch({ cmd: "cancelJob", bull: { ackId } });
-
-  assert.equal(result.doneCalled, true);
   assert.match(
     String(result.doneErr && result.doneErr.message),
     /no cancellable processor/,
   );
 
-  // Settle the survivor so the test leaves no dangling waiter.
   await harness.dispatch({ cmd: "complete", bull: { ackId }, payload: "done" });
   assert.equal(await resultPromise, "done");
 });
 
-test("cancelAllJobs aborts every active acknowledgement for that run node", async () => {
-  const harness = setupCancelHarness();
-  const first = harness.runJob("job-1");
-  const second = harness.runJob("job-2");
-
-  const result = await harness.dispatch({
-    cmd: "cancelAllJobs",
-    bull: { ackId: first.ackId },
-  });
-
-  assert.equal(result.outputs[0].payload, true);
-  assert.deepEqual(harness.worker.cancelAllJobsCalls, ["BullMQ job cancelled"]);
-  await assert.rejects(first.resultPromise, /BullMQ job cancelled/);
-  await assert.rejects(second.resultPromise, /BullMQ job cancelled/);
-
-  // Both acknowledgements are gone from the registry now.
-  const stale = await harness.dispatch({
-    cmd: "complete",
-    bull: { ackId: second.ackId },
-  });
-  assert.match(
-    String(stale.doneErr && stale.doneErr.message),
-    /Missing, stale/,
-  );
-});
-
-test("a cancellation and a later completion attempt on the same ack settle exactly once", async () => {
-  const harness = setupCancelHarness();
-  const { ackId, resultPromise } = harness.runJob("job-1");
-
-  const cancelResult = await harness.dispatch({
-    cmd: "cancelJob",
-    bull: { ackId },
-  });
-  assert.equal(cancelResult.outputs[0].payload, true);
-  await assert.rejects(resultPromise, /BullMQ job cancelled/);
-
-  // A "complete" action racing in after cancellation already settled the
-  // acknowledgement must not resurrect or re-settle it.
-  const completeResult = await harness.dispatch({
-    cmd: "complete",
-    bull: { ackId },
-    payload: "too-late",
-  });
-  assert.match(
-    String(completeResult.doneErr && completeResult.doneErr.message),
-    /Missing, stale/,
-  );
-});
-
-test("a stale/settled ackId cannot be cancelled", async () => {
-  const harness = setupCancelHarness();
-  const { ackId, resultPromise } = harness.runJob("job-1");
-
-  await harness.dispatch({ cmd: "complete", bull: { ackId }, payload: "done" });
-  assert.equal(await resultPromise, "done");
-
-  const cancelResult = await harness.dispatch({
-    cmd: "cancelJob",
-    bull: { ackId },
-  });
-  assert.match(
-    String(cancelResult.doneErr && cancelResult.doneErr.message),
-    /Missing, stale/,
-  );
-  assert.equal(harness.worker.cancelJobCalls.length, 0);
-});
-
-// The step/retry transitions all need the job's lock token, which BullMQ hands
-// to the processor and this package keeps in the acknowledgement registry.
-test("moveToWait hands the lock token back and settles with WaitingError", async () => {
-  const harness = setupCancelHarness();
-  const calls = [];
-  const { ackId, resultPromise } = harness.runJob("job-1", {
-    async moveToWait(token) {
-      calls.push({ method: "moveToWait", token });
-      return 1;
-    },
-  });
-
-  const result = await harness.dispatch({ cmd: "moveToWait", bull: { ackId } });
-  await assert.rejects(resultPromise, (err) => err.name === "WaitingError");
-
-  assert.deepEqual(calls, [{ method: "moveToWait", token: "lock-token" }]);
-  assert.equal(result.outputs[0].payload, true);
-});
-
-test("moveToDelayed delays from now and settles with DelayedError", async () => {
-  const harness = setupCancelHarness();
-  const calls = [];
-  const before = Date.now();
-  const { ackId, resultPromise } = harness.runJob("job-1", {
-    async moveToDelayed(timestamp, token) {
-      calls.push({ timestamp, token });
-    },
-  });
-
-  await harness.dispatch({
-    cmd: "moveToDelayed",
-    delay: 5000,
-    bull: { ackId },
-  });
-  await assert.rejects(resultPromise, (err) => err.name === "DelayedError");
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].token, "lock-token");
-  assert.ok(
-    calls[0].timestamp >= before + 5000,
-    `expected an absolute timestamp at least 5s out, got ${calls[0].timestamp - before}ms`,
-  );
-});
-
-test("moveToDelayed requires a delay", async () => {
-  const harness = setupCancelHarness();
-  const { ackId } = harness.runJob("job-1", { async moveToDelayed() {} });
-
-  const result = await harness.dispatch({
-    cmd: "moveToDelayed",
-    bull: { ackId },
-  });
-  assert.match(String(result.doneErr), /msg\.delay/);
-});
-
-test("moveToWaitingChildren is not a supported Node-RED action", async () => {
-  const harness = setupCancelHarness();
-  const job = harness.runJob("job-1");
-  const result = await harness.dispatch({
-    cmd: "moveToWaitingChildren",
-    bull: { ackId: job.ackId },
-  });
-  assert.match(String(result.doneErr), /Unsupported bullmq job action/);
-
-  await harness.dispatch({ cmd: "complete", bull: { ackId: job.ackId } });
-  await job.resultPromise;
-});
-
-test("updateData persists step state without settling the acknowledgement", async () => {
-  const harness = setupCancelHarness();
-  const stored = [];
-  const { ackId, resultPromise } = harness.runJob("job-1", {
-    async updateData(data) {
-      stored.push(data);
-    },
-  });
-
-  await harness.dispatch({
-    cmd: "updateData",
-    jobData: { step: "second" },
-    bull: { ackId },
-  });
-  assert.deepEqual(stored, [{ step: "second" }]);
-
-  // Still the flow's to settle.
-  await harness.dispatch({ cmd: "complete", payload: "done", bull: { ackId } });
-  assert.equal(await resultPromise, "done");
-});
-
+// K2: the live lock token is not readable from both stores, so a known token proves it is
+// never serialized into a message.
 test("the lock token never reaches a Node-RED message", async () => {
-  const harness = setupCancelHarness();
+  const harness = setupHarness();
   const { ackId, resultPromise } = harness.runJob("job-1", {
     async moveToWait() {
       return 1;
