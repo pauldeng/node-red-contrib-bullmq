@@ -23,14 +23,14 @@
 - `test/acknowledgements.test.js`: manual-acknowledgement registry lifecycle and leak prevention.
 - `test/shutdown.test.js`: BullMQ/ioredis resource ownership, partial redeploy cleanup, and concurrent shutdown.
 - `test/async-style.test.js`: bounded-close async implementation constraints.
-- `test/node-red-registration.test.js`: Node-RED node type registration.
+- `test/node-red-registration.test.js`: Node-RED node type registration, plus the status, latch and construction-failure cases that a live store cannot force.
 - `test/editor-contract.test.js`: static editor surface.
 - `test/docs-contract.test.js`: required docs and examples.
 - `test/serialization.test.js`: message-safe job serialization, including that no lock token escapes.
 - `test/telemetry.test.js`: opt-in telemetry wiring, including the QueueEvents exclusion.
 - `test/docker-matrix-contract.test.js`: Docker deployment fixture and runner contract.
 - `test/redis-characterization.test.js`: pins the Redis descriptors and BullMQ options against backend-seam drift.
-- `test/postgres-wiring.test.js`: PostgreSQL pool config, backend factory positions, and error categories.
+- `test/postgres-wiring.test.js`: two wiring checks that a store cannot show reliably: no `prefix` reaches BullMQ on the PostgreSQL path, and that path never creates a Redis connection. Live tests cover connection ownership (`integration-standalone.test.js`) and the configured schema (`integration-postgres.test.js`).
 - `test/integration-postgres.test.js`: opt-in PostgreSQL migrations, custom schema, and close behavior against one container, on the real Node-RED child-process harness (one database per test); only the mid-job close test runs the nodes in process, in its own container, because it must skip `bullmq run`'s own close handler.
 - `test/integration-postgres-tls.test.js`: opt-in PostgreSQL verified-TLS round trip and missing-CA failure on the real Node-RED child-process harness (both cases share one database), plus the always-on SNI check of `ssl.servername`.
 - `test/helpers/live.js`: shared fixture, `liveTest` queue, and `through`/`request`/`collect` helpers for the live suites.

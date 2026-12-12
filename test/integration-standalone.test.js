@@ -3332,6 +3332,27 @@ async function connectionsReach(adapter, store, expected) {
   }
 }
 
+// Resolves once the server holds at least `expected` connections. A node that reads
+// "connected" has not always finished every handshake (QueueEvents duplicates the connection it
+// is given and awaits only the duplicate), so an exact read straight after it could see one too
+// few. Waiting for the floor first, then reading exactly, still fails on a leak: a leak holds
+// more than expected.
+async function connectionsAtLeast(adapter, store, expected) {
+  const deadline = AbortSignal.timeout(5000);
+  for (;;) {
+    if ((await adapter.connectionCount(store)) >= expected) {
+      return;
+    }
+    try {
+      // allow-timer: the server shows a new connection only after its handshake, so poll the
+      // server's own count every 50 ms until the deadline
+      await delay(50, undefined, { signal: deadline });
+    } catch {
+      throw new Error(`the server never held ${expected} connections`);
+    }
+  }
+}
+
 for (const adapter of ADAPTERS) {
   liveTest(
     adapter,
@@ -3403,6 +3424,135 @@ for (const adapter of ADAPTERS) {
 
       // Removing the flow closes the connection. A command first, so the idle timer starts now.
       await touch(1);
+      await nr.deploy(flow(fence($("fence"))));
+      await connectionsReach(adapter, store, 0);
+    },
+  );
+}
+
+// Each of the four BullMQ owners (Queue behind bullmq cmd, Worker behind bullmq run,
+// QueueEvents behind bullmq events, FlowProducer behind bullmq flow) opens its own store
+// connections, and only removing the flow releases them. The server's count is exact, with one
+// owner added at a time (a partial deploy keeps the config node), so each owner is shown to
+// bring its own connections: the same 1, 3, 5, 6 on both backends (a Worker and a QueueEvents
+// hold two each, a Queue and a FlowProducer one). A removed flow leaves none, which proves every
+// owner was tracked and released. On PostgreSQL, BullMQ owns those sessions, and
+// application_name names the Worker's session after the config node and the QueueEvents' one
+// "<name>:qe". `max: "1"` keeps a background query from opening a second pooled session, and a
+// command runs right before each count, because pg closes an idle session after 10 s.
+const connected = (id) => (s, rec) =>
+  rec.id === id &&
+  s.fill === CONNECTED.fill &&
+  s.shape === CONNECTED.shape &&
+  s.text === CONNECTED.text;
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "queue, worker, events and flow owners each hold their own connections until the flow is removed",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("owners");
+      const OWNERS = [
+        {
+          id: "run",
+          connections: 2,
+          node: [
+            {
+              id: $("run"),
+              type: "bullmq run",
+              queue: $("queue"),
+              completionMode: "immediate",
+              concurrency: 1,
+              wires: [[$("run-out")]],
+            },
+            debug($("run-out")),
+          ],
+        },
+        {
+          id: "events",
+          connections: 2,
+          node: [
+            {
+              id: $("events"),
+              type: "bullmq events",
+              queue: $("queue"),
+              events: "completed",
+              wires: [[$("events-out")]],
+            },
+            debug($("events-out")),
+          ],
+        },
+        {
+          id: "flow",
+          connections: 1,
+          node: through($, "flow", { type: "bullmq flow", queue: $("queue") }),
+        },
+      ];
+      const nodes = (count) =>
+        flow(
+          queueNode(
+            adapter,
+            store,
+            $("queue"),
+            "ownercasts",
+            adapter.name === "postgres" ? { max: "1" } : {},
+          ),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          OWNERS.slice(0, count).flatMap((owner) => owner.node),
+          fence($("fence")),
+        );
+      // Baseline: an empty flow holds no connection.
+      await nr.deploy(flow(fence($("fence"))));
+      await connectionsReach(adapter, store, 0);
+      const baseline = await logFence(nr, $("fence"));
+
+      let expected = 1;
+      for (let count = 0; count <= OWNERS.length; count += 1) {
+        const added = count === 0 ? { id: "cmd" } : OWNERS[count - 1];
+        const start = nr.mark();
+        await Promise.all([
+          nr.waitFor("status", connected($(added.id)), { after: start }),
+          nr.deploy(nodes(count), count === 0 ? "full" : "nodes"),
+        ]);
+        expected += count === 0 ? 0 : added.connections;
+        if (count === OWNERS.length) {
+          await request(nr, $, "flow", {
+            payload: { name: "parent", queueName: "ownercasts", data: {} },
+          });
+        }
+        await request(nr, $, "cmd", { cmd: "getJobCounts" });
+        // The floor first (see connectionsAtLeast), then the fence, then one exact read.
+        await connectionsAtLeast(adapter, store, expected);
+        await logFence(nr, $("fence"));
+        assert.equal(
+          await adapter.connectionCount(store),
+          expected,
+          `after adding ${added.id}`,
+        );
+      }
+
+      if (adapter.name === "postgres") {
+        assert.deepEqual(await adapter.sessionNames(store), [
+          "",
+          "",
+          "",
+          "",
+          "ownercasts",
+          "ownercasts:qe",
+        ]);
+      }
+      const settled = await logFence(nr, $("fence"));
+      assert.deepEqual(
+        nr
+          .history(baseline, settled)
+          .filter((rec) => rec.kind === "log" && /\[error\]/.test(rec.data))
+          .map((rec) => rec.data),
+        [],
+      );
+
+      // Removing the flow closes every owner. A command first, so the idle timer starts now.
+      await request(nr, $, "cmd", { cmd: "getJobCounts" });
       await nr.deploy(flow(fence($("fence"))));
       await connectionsReach(adapter, store, 0);
     },

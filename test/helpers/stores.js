@@ -508,6 +508,22 @@ const POSTGRES_ADAPTER = {
       await client.end();
     }
   },
+  // The application_name of each client session of the store's database, sorted, not counting
+  // this one: BullMQ names the Worker's and the QueueEvents' LISTEN sessions, and a pool session
+  // has no name.
+  async sessionNames(store) {
+    const client = postgresClient(store);
+    await client.connect();
+    try {
+      const { rows } = await client.query(
+        "SELECT application_name FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend' AND pid <> pg_backend_pid() ORDER BY 1",
+        [store.database],
+      );
+      return rows.map((row) => row.application_name);
+    } finally {
+      await client.end();
+    }
+  },
   inspectorQueue(name, store) {
     return new Queue(
       name,

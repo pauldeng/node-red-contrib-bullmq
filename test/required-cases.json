@@ -38,7 +38,9 @@
     "redis: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
     "postgres: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
     "redis: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
-    "postgres: twelve bullmq cmd nodes share one producer connection and raise no listener warning"
+    "postgres: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
+    "redis: queue, worker, events and flow owners each hold their own connections until the flow is removed",
+    "postgres: queue, worker, events and flow owners each hold their own connections until the flow is removed"
   ],
   "full": [
     "redis only: worker and producer recover after Redis restarts",
@@ -49,6 +51,7 @@
     "PostgreSQL backend: a custom schema is used end to end, and a blank schema still defaults to bullmq",
     "PostgreSQL backend: close lets a worker mid-job finish against a healthy database",
     "PostgreSQL backend: four independently created backends migrate a fresh database exactly once",
+    "PostgreSQL backend: the queue, worker, events and flow owners all use the one configured schema",
     "PostgreSQL backend over verified TLS: a job round-trips through the Node-RED nodes",
     "PostgreSQL backend over TLS: a missing CA with tlsRejectUnauthorized on fails with a clear certificate error, not a silent plaintext downgrade",
     "redis only: flow, run and events report a lost store on their own node, and the config node reports none",

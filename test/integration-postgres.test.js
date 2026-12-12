@@ -23,6 +23,7 @@ const {
   SETUP_MS,
   createLiveSuite,
   logFence,
+  proveEventsLive,
   request,
   scope,
   setupMessage,
@@ -786,6 +787,119 @@ test(
         await container.stop();
       }
     }
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: the queue, worker, events and flow owners all use the one configured schema",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    // All four owners are built from the one config node's pool settings. If the first of them
+    // took the schema out of that shared object, the others would migrate and use BullMQ's
+    // default schema instead: wrong data, not a crash. So each owner does its own work here,
+    // and the database must hold the configured schema alone.
+    const store = await freshStore(shared, "sharedschema");
+    const $ = scope("sharedschema");
+    const schema = "shared_ns";
+    await nr.deploy(flow());
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "sharedschemacasts", { schema }),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        {
+          id: $("run"),
+          type: "bullmq run",
+          queue: $("queue"),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[$("run-out")]],
+        },
+        debug($("run-out")),
+        {
+          id: $("events"),
+          type: "bullmq events",
+          queue: $("queue"),
+          // "delayed" exists only for the subscription probe.
+          events: "delayed,completed",
+          wires: [[$("events-out")]],
+        },
+        debug($("events-out")),
+        through($, "flow", { type: "bullmq flow", queue: $("queue") }),
+      ),
+    );
+    for (const name of ["cmd", "run", "flow"]) {
+      await nr.waitFor(
+        "status",
+        (s, rec) =>
+          rec.id === $(name) &&
+          s.fill === "green" &&
+          s.shape === "dot" &&
+          s.text === "connected",
+      );
+    }
+    await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+      observer: await POSTGRES_ADAPTER.eventsObserver(store),
+      queue: "sharedschemacasts",
+    });
+
+    // The events owner reports the completion only after the worker owner ran the
+    // job that the queue owner added.
+    const start = nr.mark();
+    const [completed, added] = await Promise.all([
+      nr.waitFor(
+        "debug",
+        (d) => d.id === $("events-out") && d.msg.topic === "completed",
+        {
+          after: start,
+          ms: 10000,
+        },
+      ),
+      request(nr, $, "cmd", { cmd: "add", payload: "shared schema payload" }),
+    ]);
+    assert.equal(completed.data.msg.payload.jobId, added.payload.id);
+    // The worker owner runs the flow's parent job too, and the events owner reports it.
+    const [parentDone, parent] = await Promise.all([
+      nr.waitFor(
+        "debug",
+        (d) =>
+          d.id === $("events-out") &&
+          d.msg.topic === "completed" &&
+          d.msg.payload.jobId !== added.payload.id,
+        { after: nr.mark(), ms: 10000 },
+      ),
+      request(nr, $, "flow", {
+        payload: {
+          name: "parent",
+          queueName: "sharedschemacasts",
+          data: { payload: "flow payload" },
+        },
+      }),
+    ]);
+    assert.equal(parentDone.data.msg.payload.jobId, parent.payload.job.id);
+
+    await withClient(store, async (client) => {
+      const { rows: schemas } = await client.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name = ANY($1) ORDER BY 1",
+        [[schema, DEFAULT_SCHEMA]],
+      );
+      assert.deepEqual(
+        schemas.map((row) => row.schema_name),
+        [schema],
+        "no owner may have migrated BullMQ's default schema",
+      );
+      const { rows } = await client.query(
+        `SELECT id, name, state FROM "${schema}".job WHERE id = ANY($1) ORDER BY name`,
+        [[added.payload.id, parent.payload.job.id]],
+      );
+      assert.deepEqual(
+        rows.map(({ name, state }) => ({ name, state })),
+        [
+          { name: "default", state: "completed" },
+          { name: "parent", state: "completed" },
+        ],
+      );
+    });
   },
 );
 
