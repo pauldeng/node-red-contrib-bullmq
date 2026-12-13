@@ -46,6 +46,8 @@ Bull v4 Redis data is not automatically migrated. Drain, retire, or otherwise ha
 - `bullmq events`: QueueEvents source node for global BullMQ events.
 - `bullmq flow`: FlowProducer node for parent/child job trees.
 
+The queue config dialog has three tabs: Connection (queue, backend, and the connection), Security (credentials and TLS), and Advanced (database number, prefix, PostgreSQL schema and pool, auto-removal, and telemetry). The `bullmq run` dialog has two tabs: General and Advanced. [docs/NODE_GUIDE.md](docs/NODE_GUIDE.md) lists the settings on each tab.
+
 ## Backends
 
 Each queue config node picks one backend. TLS serves both, with CA, client certificate, client key, server name, and certificate verification.

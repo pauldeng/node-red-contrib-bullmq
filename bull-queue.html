@@ -1,136 +1,172 @@
 <script type="text/html" data-template-name="bullmq-queue-server">
+  <style>
+    /* Scoped to this dialog, so Node-RED's own dialogs keep their 100px labels. A label stays on one
+       line (for example "TLS Server Name") and every field fills the rest of the row. */
+    /* A tab that holds a setting that is not valid shows a red dot after its label. */
+    #bullmq-config-tabs a.bullmq-tab-error::after {
+      content: "\25CF";
+      margin-left: 6px;
+      color: var(--red-ui-text-color-error, #c00);
+    }
+    #bullmq-config-tabs-content .form-row label {
+      width: 160px;
+      white-space: nowrap;
+    }
+    #bullmq-config-tabs-content .form-row input:not([type="checkbox"]),
+    #bullmq-config-tabs-content .form-row select,
+    #bullmq-config-tabs-content .form-row textarea {
+      width: calc(100% - 170px);
+    }
+    /* The caption of a checkbox sits beside the box, in the field column. */
+    #bullmq-config-tabs-content .form-row > span {
+      display: inline-block;
+      vertical-align: top;
+      max-width: calc(100% - 190px);
+    }
+  </style>
   <div class="form-row">
-    <label for="node-config-input-name"><i class="fa fa-tasks"></i> Queue</label>
-    <input type="text" id="node-config-input-name" placeholder="email-jobs">
+    <ul id="bullmq-config-tabs" style="min-width: 500px;"></ul>
   </div>
-  <div class="form-row">
-    <label for="node-config-input-backend"><i class="fa fa-database"></i> Backend</label>
-    <select id="node-config-input-backend" style="width: 70%;">
-      <option value="redis">Redis</option>
-      <option value="postgres">PostgreSQL</option>
-    </select>
-  </div>
-  <div class="form-row bull-redis-row">
-    <label for="node-config-input-deployment"><i class="fa fa-server"></i> Deployment</label>
-    <select id="node-config-input-deployment" style="width: 70%;">
-      <option value="single">Standalone Redis</option>
-      <option value="cluster">Redis Cluster / AWS MemoryDB</option>
-      <option value="sentinel">Redis Sentinel</option>
-    </select>
-  </div>
-  <div class="form-row bull-single-row">
-    <label for="node-config-input-address"><i class="fa fa-link"></i> Host</label>
-    <input type="text" id="node-config-input-address" placeholder="localhost">
-  </div>
-  <div class="form-row bull-single-row">
-    <label for="node-config-input-port"><i class="fa fa-plug"></i> Port</label>
-    <input type="number" id="node-config-input-port" placeholder="6379">
-  </div>
-  <div class="form-row bull-cluster-row">
-    <label for="node-config-input-clusterNodes"><i class="fa fa-sitemap"></i> Cluster Nodes</label>
-    <textarea id="node-config-input-clusterNodes" rows="3" style="width: 70%;" placeholder="host-a:6379, host-b:6379"></textarea>
-  </div>
-  <div class="form-row bull-sentinel-row">
-    <label for="node-config-input-sentinels"><i class="fa fa-sitemap"></i> Sentinels</label>
-    <textarea id="node-config-input-sentinels" rows="3" style="width: 70%;" placeholder="sentinel-a:26379, sentinel-b:26379"></textarea>
-  </div>
-  <div class="form-row bull-sentinel-row">
-    <label for="node-config-input-sentinelMasterName"><i class="fa fa-tag"></i> Master</label>
-    <input type="text" id="node-config-input-sentinelMasterName" placeholder="mymaster">
-  </div>
-  <div class="form-row bull-db-row">
-    <label for="node-config-input-db"><i class="fa fa-database"></i> Database</label>
-    <input type="number" id="node-config-input-db" placeholder="0">
-  </div>
-  <div class="form-row bull-postgres-row">
-    <label for="node-config-input-database"><i class="fa fa-database"></i> Database Name</label>
-    <input type="text" id="node-config-input-database" placeholder="bullmq">
-  </div>
-  <div class="form-row bull-postgres-row">
-    <label for="node-config-input-schema"><i class="fa fa-folder-o"></i> Schema</label>
-    <input type="text" id="node-config-input-schema" placeholder="bullmq">
-  </div>
-  <div class="form-row bull-postgres-row">
-    <label for="node-config-input-max"><i class="fa fa-database"></i> Pool Max</label>
-    <input type="number" id="node-config-input-max" min="1" step="1" placeholder="2">
-  </div>
-  <div class="form-row bull-postgres-row">
-    <label for="node-config-input-migrate"><i class="fa fa-wrench"></i> Migrations</label>
-    <input type="checkbox" id="node-config-input-migrate" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Create and update the BullMQ schema on connect</span>
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-username"><i class="fa fa-user"></i> Username</label>
-    <input type="text" id="node-config-input-username" placeholder="user">
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-password"><i class="fa fa-lock"></i> Password</label>
-    <input type="password" id="node-config-input-password">
-  </div>
-  <div class="form-row bull-sentinel-row">
-    <label for="node-config-input-sentinelUsername"><i class="fa fa-user"></i> Sentinel User</label>
-    <input type="text" id="node-config-input-sentinelUsername">
-  </div>
-  <div class="form-row bull-sentinel-row">
-    <label for="node-config-input-sentinelPassword"><i class="fa fa-lock"></i> Sentinel Pass</label>
-    <input type="password" id="node-config-input-sentinelPassword">
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-tls"><i class="fa fa-shield"></i> TLS</label>
-    <input type="checkbox" id="node-config-input-tls" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Use TLS for data connections</span>
-  </div>
-  <div class="form-row bull-sentinel-row">
-    <label for="node-config-input-sentinelTls"><i class="fa fa-shield"></i> Sentinel TLS</label>
-    <input type="checkbox" id="node-config-input-sentinelTls" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Use TLS for Sentinel discovery</span>
-  </div>
-  <div class="form-row bull-tls-row">
-    <label for="node-config-input-tlsRejectUnauthorized"><i class="fa fa-check"></i> Verify TLS</label>
-    <input type="checkbox" id="node-config-input-tlsRejectUnauthorized" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Reject unauthorized certificates</span>
-  </div>
-  <div class="form-row bull-tls-row">
-    <label for="node-config-input-tlsServerName"><i class="fa fa-globe"></i> TLS Server Name</label>
-    <input type="text" id="node-config-input-tlsServerName" placeholder="server.example.com">
-  </div>
-  <div class="form-row bull-tls-row">
-    <label for="node-config-input-tlsCa"><i class="fa fa-certificate"></i> CA</label>
-    <textarea id="node-config-input-tlsCa" rows="3" style="width: 70%;"></textarea>
-  </div>
-  <div class="form-row bull-tls-row">
-    <label for="node-config-input-tlsCert"><i class="fa fa-certificate"></i> Client Cert</label>
-    <textarea id="node-config-input-tlsCert" rows="3" style="width: 70%;"></textarea>
-  </div>
-  <div class="form-row bull-tls-row">
-    <label for="node-config-input-tlsKey"><i class="fa fa-key"></i> Client Key</label>
-    <textarea id="node-config-input-tlsKey" rows="3" style="width: 70%;"></textarea>
-  </div>
-  <div class="form-row bull-redis-row">
-    <label for="node-config-input-prefix"><i class="fa fa-code"></i> Prefix</label>
-    <input type="text" id="node-config-input-prefix" placeholder="{bull}">
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-removeOnComplete"><i class="fa fa-trash"></i> Completed</label>
-    <input type="number" id="node-config-input-removeOnComplete" min="0" step="1" placeholder="1000">
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-removeOnFail"><i class="fa fa-trash-o"></i> Failed</label>
-    <input type="number" id="node-config-input-removeOnFail" min="0" step="1" placeholder="5000">
-  </div>
-  <div class="form-row">
-    <label for="node-config-input-telemetry"><i class="fa fa-line-chart"></i> Telemetry</label>
-    <input type="checkbox" id="node-config-input-telemetry" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Enable OpenTelemetry tracing via bullmq-otel</span>
-  </div>
-  <div class="form-row bull-telemetry-row">
-    <label for="node-config-input-telemetryServiceName"><i class="fa fa-tag"></i> Service Name</label>
-    <input type="text" id="node-config-input-telemetryServiceName" placeholder="queue name">
-  </div>
-  <div class="form-row bull-telemetry-row">
-    <label for="node-config-input-telemetryMetrics"><i class="fa fa-bar-chart"></i> Metrics</label>
-    <input type="checkbox" id="node-config-input-telemetryMetrics" style="display:inline-block; width:auto; vertical-align:top;">
-    <span>Enable OpenTelemetry metrics</span>
+  <div id="bullmq-config-tabs-content">
+    <div id="bullmq-config-tab-connection" style="display: none">
+      <div class="form-row">
+        <label for="node-config-input-name"><i class="fa fa-tasks"></i> Queue</label>
+        <input type="text" id="node-config-input-name" placeholder="email-jobs">
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-backend"><i class="fa fa-database"></i> Backend</label>
+        <select id="node-config-input-backend">
+          <option value="redis">Redis</option>
+          <option value="postgres">PostgreSQL</option>
+        </select>
+      </div>
+      <div class="form-row bull-redis-row">
+        <label for="node-config-input-deployment"><i class="fa fa-server"></i> Deployment</label>
+        <select id="node-config-input-deployment">
+          <option value="single">Standalone Redis</option>
+          <option value="cluster">Redis Cluster / AWS MemoryDB</option>
+          <option value="sentinel">Redis Sentinel</option>
+        </select>
+      </div>
+      <div class="form-row bull-single-row">
+        <label for="node-config-input-address"><i class="fa fa-link"></i> Host</label>
+        <input type="text" id="node-config-input-address" placeholder="localhost">
+      </div>
+      <div class="form-row bull-single-row">
+        <label for="node-config-input-port"><i class="fa fa-plug"></i> Port</label>
+        <input type="number" id="node-config-input-port" placeholder="6379">
+      </div>
+      <div class="form-row bull-cluster-row">
+        <label for="node-config-input-clusterNodes"><i class="fa fa-sitemap"></i> Cluster Nodes</label>
+        <textarea id="node-config-input-clusterNodes" rows="3" placeholder="host-a:6379, host-b:6379"></textarea>
+      </div>
+      <div class="form-row bull-sentinel-row">
+        <label for="node-config-input-sentinels"><i class="fa fa-sitemap"></i> Sentinels</label>
+        <textarea id="node-config-input-sentinels" rows="3" placeholder="sentinel-a:26379, sentinel-b:26379"></textarea>
+      </div>
+      <div class="form-row bull-sentinel-row">
+        <label for="node-config-input-sentinelMasterName"><i class="fa fa-tag"></i> Master</label>
+        <input type="text" id="node-config-input-sentinelMasterName" placeholder="mymaster">
+      </div>
+      <div class="form-row bull-postgres-row">
+        <label for="node-config-input-database"><i class="fa fa-database"></i> Database Name</label>
+        <input type="text" id="node-config-input-database" placeholder="bullmq">
+      </div>
+    </div>
+    <div id="bullmq-config-tab-security" style="display: none">
+      <div class="form-row">
+        <label for="node-config-input-username"><i class="fa fa-user"></i> Username</label>
+        <input type="text" id="node-config-input-username" placeholder="user">
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-password"><i class="fa fa-lock"></i> Password</label>
+        <input type="password" id="node-config-input-password">
+      </div>
+      <div class="form-row bull-sentinel-row">
+        <label for="node-config-input-sentinelUsername"><i class="fa fa-user"></i> Sentinel User</label>
+        <input type="text" id="node-config-input-sentinelUsername">
+      </div>
+      <div class="form-row bull-sentinel-row">
+        <label for="node-config-input-sentinelPassword"><i class="fa fa-lock"></i> Sentinel Pass</label>
+        <input type="password" id="node-config-input-sentinelPassword">
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-tls"><i class="fa fa-shield"></i> TLS</label>
+        <input type="checkbox" id="node-config-input-tls" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Use TLS for data connections</span>
+      </div>
+      <div class="form-row bull-sentinel-row">
+        <label for="node-config-input-sentinelTls"><i class="fa fa-shield"></i> Sentinel TLS</label>
+        <input type="checkbox" id="node-config-input-sentinelTls" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Use TLS for Sentinel discovery</span>
+      </div>
+      <div class="form-row bull-tls-row">
+        <label for="node-config-input-tlsRejectUnauthorized"><i class="fa fa-check"></i> Verify TLS</label>
+        <input type="checkbox" id="node-config-input-tlsRejectUnauthorized" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Reject unauthorized certificates</span>
+      </div>
+      <div class="form-row bull-tls-row">
+        <label for="node-config-input-tlsServerName"><i class="fa fa-globe"></i> TLS Server Name</label>
+        <input type="text" id="node-config-input-tlsServerName" placeholder="server.example.com">
+      </div>
+      <div class="form-row bull-tls-row">
+        <label for="node-config-input-tlsCa"><i class="fa fa-certificate"></i> CA</label>
+        <textarea id="node-config-input-tlsCa" rows="3"></textarea>
+      </div>
+      <div class="form-row bull-tls-row">
+        <label for="node-config-input-tlsCert"><i class="fa fa-certificate"></i> Client Cert</label>
+        <textarea id="node-config-input-tlsCert" rows="3"></textarea>
+      </div>
+      <div class="form-row bull-tls-row">
+        <label for="node-config-input-tlsKey"><i class="fa fa-key"></i> Client Key</label>
+        <textarea id="node-config-input-tlsKey" rows="3"></textarea>
+      </div>
+    </div>
+    <div id="bullmq-config-tab-advanced" style="display: none">
+      <div class="form-row bull-db-row">
+        <label for="node-config-input-db"><i class="fa fa-database"></i> Database</label>
+        <input type="number" id="node-config-input-db" placeholder="0">
+      </div>
+      <div class="form-row bull-redis-row">
+        <label for="node-config-input-prefix"><i class="fa fa-code"></i> Prefix</label>
+        <input type="text" id="node-config-input-prefix" placeholder="{bull}">
+      </div>
+      <div class="form-row bull-postgres-row">
+        <label for="node-config-input-schema"><i class="fa fa-folder-o"></i> Schema</label>
+        <input type="text" id="node-config-input-schema" placeholder="bullmq">
+      </div>
+      <div class="form-row bull-postgres-row">
+        <label for="node-config-input-max"><i class="fa fa-database"></i> Pool Max</label>
+        <input type="number" id="node-config-input-max" min="1" step="1" placeholder="2">
+      </div>
+      <div class="form-row bull-postgres-row">
+        <label for="node-config-input-migrate"><i class="fa fa-wrench"></i> Migrations</label>
+        <input type="checkbox" id="node-config-input-migrate" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Create and update the BullMQ schema on connect</span>
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-removeOnComplete"><i class="fa fa-trash"></i> Completed</label>
+        <input type="number" id="node-config-input-removeOnComplete" min="0" step="1" placeholder="1000">
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-removeOnFail"><i class="fa fa-trash-o"></i> Failed</label>
+        <input type="number" id="node-config-input-removeOnFail" min="0" step="1" placeholder="5000">
+      </div>
+      <div class="form-row">
+        <label for="node-config-input-telemetry"><i class="fa fa-line-chart"></i> Telemetry</label>
+        <input type="checkbox" id="node-config-input-telemetry" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Enable OpenTelemetry tracing via bullmq-otel</span>
+      </div>
+      <div class="form-row bull-telemetry-row">
+        <label for="node-config-input-telemetryServiceName"><i class="fa fa-tag"></i> Service Name</label>
+        <input type="text" id="node-config-input-telemetryServiceName" placeholder="queue name">
+      </div>
+      <div class="form-row bull-telemetry-row">
+        <label for="node-config-input-telemetryMetrics"><i class="fa fa-bar-chart"></i> Metrics</label>
+        <input type="checkbox" id="node-config-input-telemetryMetrics" style="display:inline-block; width:auto; vertical-align:top;">
+        <span>Enable OpenTelemetry metrics</span>
+      </div>
+    </div>
   </div>
 </script>
 
@@ -149,6 +185,44 @@
         return true;
       }
       return /^\d+$/.test(String(value)) && Number(value) >= 1;
+    }
+
+    // Marks the label of each tab whose pane holds an input that Node-RED has
+    // marked invalid (the class "input-error"), so that an error on a tab the user
+    // is not looking at is not hidden. It only reads the marks and sets a class on
+    // the tab label: it validates nothing and does not touch the node. Node-RED
+    // adds and removes the class on the first validation of the dialog and on each
+    // change, and rows show and hide, so one observer on the panes covers all of
+    // them. An input in a hidden row does not count.
+    function markTabsWithErrors(tabsId, contentId) {
+      var update = function() {
+        $("#" + contentId).children().each(function() {
+          var pane = this;
+          var marked = $(pane).find(".input-error").toArray().some(function(input) {
+            return $(input).closest(".form-row").css("display") !== "none";
+          });
+          $("#" + tabsId + " a[href='#" + pane.id + "']")
+            .toggleClass("bullmq-tab-error", marked)
+            .attr("title", marked ? "This tab has a setting that is not valid" : null);
+        });
+      };
+      new MutationObserver(update).observe($("#" + contentId)[0], {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style"]
+      });
+      update();
+    }
+
+    // RED.tabs switches on mouseup only, so a keyboard user could focus a tab
+    // and never open it. Enter and Space open the focused tab.
+    function openTabsWithKeyboard(tabs, tabsId) {
+      $("#" + tabsId).on("keydown", "a", function(evt) {
+        if (evt.key === "Enter" || evt.key === " ") {
+          evt.preventDefault();
+          tabs.activateTab($(this).attr("href").slice(1));
+        }
+      });
     }
 
     function isPostgresBackend() {
@@ -241,6 +315,21 @@
         delete this._bullmqEnvRefs;
       },
       oneditprepare: function() {
+        // Tabs, as in the Node-RED MQTT broker dialog.
+        var tabs = RED.tabs.create({
+          id: "bullmq-config-tabs",
+          onchange: function(tab) {
+            $("#bullmq-config-tabs-content").children().hide();
+            $("#" + tab.id).show();
+            // RED.tabs marks the active tab with a class only; tell screen readers too.
+            $("#bullmq-config-tabs li a").each(function() {
+              $(this).attr({ role: "tab", "aria-selected": String($(this).attr("href") === "#" + tab.id) });
+            });
+          }
+        });
+        tabs.addTab({ id: "bullmq-config-tab-connection", label: "Connection" });
+        tabs.addTab({ id: "bullmq-config-tab-security", label: "Security" });
+        tabs.addTab({ id: "bullmq-config-tab-advanced", label: "Advanced" });
         // A flow saved before the backend selector existed has no backend or
         // migrate property, and editor defaults never migrate saved JSON: the
         // inputs are populated from the saved node, so both would read as
@@ -322,6 +411,9 @@
         $("#node-config-input-tls").on("change", updateBullQueueServerRows);
         $("#node-config-input-telemetry").on("change", updateBullQueueServerRows);
         updateBullQueueServerRows();
+        tabs.activateTab("bullmq-config-tab-connection");
+        markTabsWithErrors("bullmq-config-tabs", "bullmq-config-tabs-content");
+        openTabsWithKeyboard(tabs, "bullmq-config-tabs");
       }
     });
   })();
@@ -332,37 +424,41 @@
   <p>PostgreSQL requires the <code>pg</code> package, which is an optional peer dependency and must be installed separately (<code>npm install pg</code>). It is reported once per config node on first use, not at load.</p>
   <p>API reference: <a href="https://docs.bullmq.io/api/classes/v6.Queue.html" target="_blank" rel="noopener noreferrer">Queue</a> and <a href="https://docs.bullmq.io/api/interfaces/v6.QueueOptions.html" target="_blank" rel="noopener noreferrer">QueueOptions</a>.</p>
 
+  <h3>Tabs</h3>
+  <p>The dialog has three tabs. <b>Connection</b> holds the queue name, the backend, and the connection. <b>Security</b> holds the credentials and TLS. <b>Advanced</b> holds the other settings. The dialog opens on the first tab. A red dot on a tab label shows that the tab holds a setting that is not valid. Settings that do not apply to the chosen backend or deployment stay hidden.</p>
+  <p>An environment variable can set a checkbox. Write the value as <code>${NAME}</code> or <code>$(NAME)</code>. The dialog shows an undetermined box, and the rows that depend on it (the TLS rows, the telemetry rows) stay visible. The dialog keeps the reference when you save. If you click the box, the reference is replaced by true or false.</p>
+
   <h3>Options</h3>
   <ul>
-    <li><b>Queue</b>: BullMQ queue name. All producer, worker, event, and flow nodes that select this config use this queue name unless a BullMQ flow child specifies another <code>queueName</code>.</li>
-    <li><b>Backend</b>: Where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options and needs <code>pg</code> installed.</li>
-    <li><b>Deployment</b>: Redis topology. Use <code>Standalone Redis</code> for one Redis endpoint, <code>Redis Cluster / AWS MemoryDB</code> for cluster-compatible endpoints, or <code>Redis Sentinel</code> for Sentinel discovery.</li>
-    <li><b>Host</b>: Standalone Redis host, or the PostgreSQL server host name or IP address.</li>
-    <li><b>Port</b>: Standalone Redis port, or the PostgreSQL port. The defaults are <code>6379</code> for Redis and <code>5432</code> for PostgreSQL. While the dialog is open, switching <b>Backend</b> preserves a separate value for each backend so a custom port is never overwritten.</li>
-    <li><b>Cluster Nodes</b>: Comma or newline separated cluster seed nodes such as <code>redis-a:6379, redis-b:6379</code>. AWS MemoryDB cluster configuration endpoints are entered here.</li>
-    <li><b>Sentinels</b>: Comma or newline separated Sentinel endpoints such as <code>sentinel-a:26379, sentinel-b:26379</code>.</li>
-    <li><b>Master</b>: Sentinel master name, for example <code>mymaster</code>.</li>
-    <li><b>Database</b>: Redis database number for standalone or Sentinel data connections. Cluster and MemoryDB deployments use Redis database <code>0</code>.</li>
-    <li><b>Database Name</b>: PostgreSQL database that holds the BullMQ schema. Distinct from the Redis <b>Database</b> number above, which is an index rather than a name. Left blank, node-postgres falls back to the <code>PGDATABASE</code> environment variable and then to the operating-system user name, as it does for a blank <b>Username</b> with <code>PGUSER</code>.</li>
-    <li><b>Schema</b>: PostgreSQL schema for BullMQ's tables. Defaults to <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
-    <li><b>Pool Max</b>: Maximum PostgreSQL connections in each pool. Blank uses the default of <code>2</code>; <code>0</code> is rejected, since a pool that can never hand out a connection cannot run a queue. BullMQ builds one pool per queue, worker, event listener, and flow producer; workers and event listeners also hold one extra <code>LISTEN</code> connection each. A config node feeding all four therefore costs up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default and raise it only when observed pool waits justify the extra server connections; worker <b>Concurrency</b> does not require a one-to-one pool size.</li>
-    <li><b>Migrations</b>: Creates and updates BullMQ's PostgreSQL schema when connecting. On by default. Turn it off where the database user is not allowed to change the schema, and apply BullMQ's migrations separately. A missing schema is reported as an error. An older schema is not reported: the queue runs, but features from newer migrations do not work. For example, <code>deduplication.reschedule</code> needs migration 0006.</li>
-    <li><b>Username</b>: Redis ACL username, or the PostgreSQL user. Leave empty to use the client's backend default; this is also correct for Redis servers that only use a password.</li>
-    <li><b>Password</b>: Password for data connections, for either backend. Stored as a Node-RED credential.</li>
-    <li><b>Sentinel User</b>: Redis ACL username for Sentinel discovery connections when Sentinels require separate credentials.</li>
-    <li><b>Sentinel Pass</b>: Password for Sentinel discovery connections. Stored as a Node-RED credential.</li>
-    <li><b>TLS</b>: Enables TLS for data connections on either backend. Use this for AWS MemoryDB, any Redis deployment that requires encrypted data connections, and PostgreSQL servers that require SSL. <b>Verify TLS</b>, <b>TLS Server Name</b>, <b>CA</b>, <b>Client Cert</b>, and <b>Client Key</b> apply to both.</li>
-    <li><b>Sentinel TLS</b>: Enables TLS for Sentinel discovery connections.</li>
-    <li><b>Verify TLS</b>: Rejects certificates that cannot be verified. Keep enabled in production unless you intentionally use a private test certificate.</li>
-    <li><b>TLS Server Name</b>: Optional server name used for certificate validation when it differs from the host value. For PostgreSQL, node-postgres uses the connection host when it is a hostname and honors this override only when <b>Host</b> is a literal IP address.</li>
-    <li><b>CA</b>: PEM certificate authority text for validating private backend certificates. Stored as a Node-RED credential.</li>
-    <li><b>Client Cert</b>: PEM client certificate for mutual TLS deployments. Stored as a Node-RED credential.</li>
-    <li><b>Client Key</b>: PEM client private key for mutual TLS deployments. Stored as a Node-RED credential.</li>
-    <li><b>Prefix</b>: BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues may use different tags, but prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow.</li>
-    <li><b>Keep Completed</b> / <b>Keep Failed</b>: Queue-level auto-removal, applied as BullMQ <code>defaultJobOptions</code>. Each keeps that many of the newest jobs in the state and removes older ones. Leaving a field blank keeps every job, which is BullMQ's own default and grows backend storage without bound, so blank is only appropriate when something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For <code>bullmq flow</code>, per-queue <code>msg.flowopts.queuesOptions</code> defaults and then each job's <code>opts</code> take precedence.</li>
-    <li><b>Telemetry</b>: Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances using <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency and must be installed separately (<code>npm install bullmq-otel</code>) before enabling this switch. This node does not start or configure an OpenTelemetry SDK or exporter; the host Node-RED process owns that (for example NODE_OPTIONS auto-instrumentation, or an SDK bootstrapped from Node-RED's <code>settings.js</code>). When no OpenTelemetry provider is registered, <code>bullmq-otel</code> simply no-ops rather than erroring.</li>
-    <li><b>Service Name</b>: Tracer and meter name reported to OpenTelemetry. Leave blank to use the <b>Queue</b> name.</li>
-    <li><b>Metrics</b>: Enables OpenTelemetry metrics in addition to tracing. A <code>MeterProvider</code> must be registered with the host process before this queue is first used, otherwise metrics are dropped. For metrics scraping without any OpenTelemetry stack, the <code>bullmq cmd</code> node's <code>msg.cmd</code> <code>exportPrometheusMetrics</code> is a zero-dependency alternative.</li>
+    <li><b>Queue</b> (Connection tab): BullMQ queue name. All producer, worker, event, and flow nodes that select this config use this queue name unless a BullMQ flow child specifies another <code>queueName</code>.</li>
+    <li><b>Backend</b> (Connection tab): Where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options and needs <code>pg</code> installed.</li>
+    <li><b>Deployment</b> (Connection tab): Redis topology. Use <code>Standalone Redis</code> for one Redis endpoint, <code>Redis Cluster / AWS MemoryDB</code> for cluster-compatible endpoints, or <code>Redis Sentinel</code> for Sentinel discovery.</li>
+    <li><b>Host</b> (Connection tab): Standalone Redis host, or the PostgreSQL server host name or IP address.</li>
+    <li><b>Port</b> (Connection tab): Standalone Redis port, or the PostgreSQL port. The defaults are <code>6379</code> for Redis and <code>5432</code> for PostgreSQL. While the dialog is open, switching <b>Backend</b> preserves a separate value for each backend so a custom port is never overwritten.</li>
+    <li><b>Cluster Nodes</b> (Connection tab): Comma or newline separated cluster seed nodes such as <code>redis-a:6379, redis-b:6379</code>. AWS MemoryDB cluster configuration endpoints are entered here.</li>
+    <li><b>Sentinels</b> (Connection tab): Comma or newline separated Sentinel endpoints such as <code>sentinel-a:26379, sentinel-b:26379</code>.</li>
+    <li><b>Master</b> (Connection tab): Sentinel master name, for example <code>mymaster</code>.</li>
+    <li><b>Database</b> (Advanced tab): Redis database number for standalone or Sentinel data connections. Cluster and MemoryDB deployments use Redis database <code>0</code>.</li>
+    <li><b>Database Name</b> (Connection tab): PostgreSQL database that holds the BullMQ schema. Distinct from the Redis <b>Database</b> number above, which is an index rather than a name. Left blank, node-postgres falls back to the <code>PGDATABASE</code> environment variable and then to the operating-system user name, as it does for a blank <b>Username</b> with <code>PGUSER</code>.</li>
+    <li><b>Schema</b> (Advanced tab): PostgreSQL schema for BullMQ's tables. Defaults to <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
+    <li><b>Pool Max</b> (Advanced tab): Maximum PostgreSQL connections in each pool. Blank uses the default of <code>2</code>; <code>0</code> is rejected, since a pool that can never hand out a connection cannot run a queue. BullMQ builds one pool per queue, worker, event listener, and flow producer; workers and event listeners also hold one extra <code>LISTEN</code> connection each. A config node feeding all four therefore costs up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default and raise it only when observed pool waits justify the extra server connections; worker <b>Concurrency</b> does not require a one-to-one pool size.</li>
+    <li><b>Migrations</b> (Advanced tab): Creates and updates BullMQ's PostgreSQL schema when connecting. On by default. Turn it off where the database user is not allowed to change the schema, and apply BullMQ's migrations separately. A missing schema is reported as an error. An older schema is not reported: the queue runs, but features from newer migrations do not work. For example, <code>deduplication.reschedule</code> needs migration 0006.</li>
+    <li><b>Username</b> (Security tab): Redis ACL username, or the PostgreSQL user. Leave empty to use the client's backend default; this is also correct for Redis servers that only use a password.</li>
+    <li><b>Password</b> (Security tab): Password for data connections, for either backend. Stored as a Node-RED credential.</li>
+    <li><b>Sentinel User</b> (Security tab): Redis ACL username for Sentinel discovery connections when Sentinels require separate credentials.</li>
+    <li><b>Sentinel Pass</b> (Security tab): Password for Sentinel discovery connections. Stored as a Node-RED credential.</li>
+    <li><b>TLS</b> (Security tab): Enables TLS for data connections on either backend. Use this for AWS MemoryDB, any Redis deployment that requires encrypted data connections, and PostgreSQL servers that require SSL. <b>Verify TLS</b>, <b>TLS Server Name</b>, <b>CA</b>, <b>Client Cert</b>, and <b>Client Key</b> apply to both.</li>
+    <li><b>Sentinel TLS</b> (Security tab): Enables TLS for Sentinel discovery connections.</li>
+    <li><b>Verify TLS</b> (Security tab): Rejects certificates that cannot be verified. Keep enabled in production unless you intentionally use a private test certificate.</li>
+    <li><b>TLS Server Name</b> (Security tab): Optional server name used for certificate validation when it differs from the host value. For PostgreSQL, node-postgres uses the connection host when it is a hostname and honors this override only when <b>Host</b> is a literal IP address.</li>
+    <li><b>CA</b> (Security tab): PEM certificate authority text for validating private backend certificates. Stored as a Node-RED credential.</li>
+    <li><b>Client Cert</b> (Security tab): PEM client certificate for mutual TLS deployments. Stored as a Node-RED credential.</li>
+    <li><b>Client Key</b> (Security tab): PEM client private key for mutual TLS deployments. Stored as a Node-RED credential.</li>
+    <li><b>Prefix</b> (Advanced tab): BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues may use different tags, but prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow.</li>
+    <li><b>Keep Completed</b> / <b>Keep Failed</b> (Advanced tab; labeled <b>Completed</b> and <b>Failed</b>): Queue-level auto-removal, applied as BullMQ <code>defaultJobOptions</code>. Each keeps that many of the newest jobs in the state and removes older ones. Leaving a field blank keeps every job, which is BullMQ's own default and grows backend storage without bound, so blank is only appropriate when something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For <code>bullmq flow</code>, per-queue <code>msg.flowopts.queuesOptions</code> defaults and then each job's <code>opts</code> take precedence.</li>
+    <li><b>Telemetry</b> (Advanced tab): Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances using <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency and must be installed separately (<code>npm install bullmq-otel</code>) before enabling this switch. This node does not start or configure an OpenTelemetry SDK or exporter; the host Node-RED process owns that (for example NODE_OPTIONS auto-instrumentation, or an SDK bootstrapped from Node-RED's <code>settings.js</code>). When no OpenTelemetry provider is registered, <code>bullmq-otel</code> simply no-ops rather than erroring.</li>
+    <li><b>Service Name</b> (Advanced tab): Tracer and meter name reported to OpenTelemetry. Leave blank to use the <b>Queue</b> name.</li>
+    <li><b>Metrics</b> (Advanced tab): Enables OpenTelemetry metrics in addition to tracing. A <code>MeterProvider</code> must be registered with the host process before this queue is first used, otherwise metrics are dropped. For metrics scraping without any OpenTelemetry stack, the <code>bullmq cmd</code> node's <code>msg.cmd</code> <code>exportPrometheusMetrics</code> is a zero-dependency alternative.</li>
   </ul>
 
   <h3>Example</h3>
@@ -500,40 +596,80 @@ return msg;</pre>
 </script>
 
 <script type="text/html" data-template-name="bullmq run">
+  <style>
+    /* Scoped to this dialog, so Node-RED's own dialogs keep their 100px labels. A label stays on one
+       line (for example "Max Started Attempts") and every field fills the rest of the row. */
+    /* A tab that holds a setting that is not valid shows a red dot after its label. */
+    #bullmq-run-tabs a.bullmq-tab-error::after {
+      content: "\25CF";
+      margin-left: 6px;
+      color: var(--red-ui-text-color-error, #c00);
+    }
+    #bullmq-run-tabs-content .form-row label {
+      width: 160px;
+      white-space: nowrap;
+    }
+    #bullmq-run-tabs-content .form-row > input,
+    #bullmq-run-tabs-content .form-row > select {
+      width: calc(100% - 170px);
+    }
+    /* The Queue picker is a div with an inline width of 70% (select plus edit and add buttons), which
+       would not fit beside a 160px label. In a flex row the flex basis replaces that width. */
+    #bullmq-run-tabs-content .form-row {
+      display: flex;
+      align-items: center;
+    }
+    #bullmq-run-tabs-content .form-row label {
+      flex: none;
+    }
+    #bullmq-run-tabs-content .form-row > div {
+      flex: 0 1 calc(100% - 170px);
+      min-width: 0;
+    }
+  </style>
   <div class="form-row">
-    <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
-    <input type="text" id="node-input-name">
+    <ul id="bullmq-run-tabs"></ul>
   </div>
-  <div class="form-row">
-    <label for="node-input-queue"><i class="fa fa-tasks"></i> Queue</label>
-    <input type="text" id="node-input-queue">
-  </div>
-  <div class="form-row">
-    <label for="node-input-completionMode"><i class="fa fa-check-circle"></i> Completion</label>
-    <select id="node-input-completionMode" style="width: 70%;">
-      <option value="immediate">Immediate</option>
-      <option value="manual">Manual acknowledgement</option>
-    </select>
-  </div>
-  <div class="form-row bull-ack-timeout-row">
-    <label for="node-input-ackTimeout"><i class="fa fa-clock-o"></i> Ack Timeout</label>
-    <input type="number" id="node-input-ackTimeout" placeholder="300000">
-  </div>
-  <div class="form-row">
-    <label for="node-input-concurrency"><i class="fa fa-random"></i> Concurrency</label>
-    <input type="number" id="node-input-concurrency" min="1" step="1" placeholder="1">
-  </div>
-  <div class="form-row">
-    <label for="node-input-maxStartedAttempts"><i class="fa fa-repeat"></i> Max Started Attempts</label>
-    <input type="number" id="node-input-maxStartedAttempts" min="1" step="1" placeholder="100">
-  </div>
-  <div class="form-row">
-    <label for="node-input-limiterMax"><i class="fa fa-tachometer"></i> Limiter Max</label>
-    <input type="number" id="node-input-limiterMax">
-  </div>
-  <div class="form-row">
-    <label for="node-input-limiterDuration"><i class="fa fa-hourglass-half"></i> Limiter Duration</label>
-    <input type="number" id="node-input-limiterDuration">
+  <div id="bullmq-run-tabs-content">
+    <div id="bullmq-run-tab-general" style="display: none">
+      <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name">
+      </div>
+      <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-tasks"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+      </div>
+      <div class="form-row">
+        <label for="node-input-completionMode"><i class="fa fa-check-circle"></i> Completion</label>
+        <select id="node-input-completionMode">
+          <option value="immediate">Immediate</option>
+          <option value="manual">Manual acknowledgement</option>
+        </select>
+      </div>
+      <div class="form-row bull-ack-timeout-row">
+        <label for="node-input-ackTimeout"><i class="fa fa-clock-o"></i> Ack Timeout</label>
+        <input type="number" id="node-input-ackTimeout" placeholder="300000">
+      </div>
+      <div class="form-row">
+        <label for="node-input-concurrency"><i class="fa fa-random"></i> Concurrency</label>
+        <input type="number" id="node-input-concurrency" min="1" step="1" placeholder="1">
+      </div>
+    </div>
+    <div id="bullmq-run-tab-advanced" style="display: none">
+      <div class="form-row">
+        <label for="node-input-maxStartedAttempts"><i class="fa fa-repeat"></i> Max Started Attempts</label>
+        <input type="number" id="node-input-maxStartedAttempts" min="1" step="1" placeholder="100">
+      </div>
+      <div class="form-row">
+        <label for="node-input-limiterMax"><i class="fa fa-tachometer"></i> Limiter Max</label>
+        <input type="number" id="node-input-limiterMax">
+      </div>
+      <div class="form-row">
+        <label for="node-input-limiterDuration"><i class="fa fa-hourglass-half"></i> Limiter Duration</label>
+        <input type="number" id="node-input-limiterDuration">
+      </div>
+    </div>
   </div>
 </script>
 
@@ -541,16 +677,19 @@ return msg;</pre>
   <p>Creates a BullMQ Worker for the configured queue and emits each job as a Node-RED message.</p>
   <p>API reference: <a href="https://docs.bullmq.io/api/classes/v6.Worker.html" target="_blank" rel="noopener noreferrer">Worker</a> and <a href="https://docs.bullmq.io/api/interfaces/v6.WorkerOptions.html" target="_blank" rel="noopener noreferrer">WorkerOptions</a>.</p>
 
+  <h3>Tabs</h3>
+  <p>The dialog has two tabs. <b>General</b> holds the name, the queue, the completion mode, the acknowledgement timeout, and the concurrency. <b>Advanced</b> holds the start limit and the limiter. The dialog opens on the first tab. A red dot on a tab label shows that the tab holds a setting that is not valid. <b>Ack Timeout</b> shows only for manual completion.</p>
+
   <h3>Options</h3>
   <ul>
-    <li><b>Name</b>: Optional label shown in the Node-RED workspace.</li>
-    <li><b>Queue</b>: Queue config node used by the worker.</li>
-    <li><b>Completion</b>: <code>Immediate</code> completes the BullMQ job after the message is emitted. <code>Manual acknowledgement</code> keeps the job active until a downstream <code>bullmq job</code> node completes, fails, or updates it.</li>
-    <li><b>Ack Timeout</b>: Maximum time in milliseconds to wait for manual acknowledgement before the node fails the active job. Set to <code>0</code> to wait indefinitely.</li>
-    <li><b>Concurrency</b>: Number of jobs this worker can process at the same time.</li>
-    <li><b>Max Started Attempts</b>: Maximum times one job may start processing. Defaults to <code>100</code>. BullMQ then fails the job unrecoverably, which bounds loops created by repeated <code>moveToWait</code> or <code>moveToDelayed</code> actions.</li>
-    <li><b>Limiter Max</b>: Optional worker-side rate limit count.</li>
-    <li><b>Limiter Duration</b>: Optional worker-side rate limit window in milliseconds. Set with <b>Limiter Max</b>.</li>
+    <li><b>Name</b> (General tab): Optional label shown in the Node-RED workspace.</li>
+    <li><b>Queue</b> (General tab): Queue config node used by the worker.</li>
+    <li><b>Completion</b> (General tab): <code>Immediate</code> completes the BullMQ job after the message is emitted. <code>Manual acknowledgement</code> keeps the job active until a downstream <code>bullmq job</code> node completes, fails, or updates it.</li>
+    <li><b>Ack Timeout</b> (General tab): Maximum time in milliseconds to wait for manual acknowledgement before the node fails the active job. Set to <code>0</code> to wait indefinitely.</li>
+    <li><b>Concurrency</b> (General tab): Number of jobs this worker can process at the same time.</li>
+    <li><b>Max Started Attempts</b> (Advanced tab): Maximum times one job may start processing. Defaults to <code>100</code>. BullMQ then fails the job unrecoverably, which bounds loops created by repeated <code>moveToWait</code> or <code>moveToDelayed</code> actions.</li>
+    <li><b>Limiter Max</b> (Advanced tab): Optional worker-side rate limit count.</li>
+    <li><b>Limiter Duration</b> (Advanced tab): Optional worker-side rate limit window in milliseconds. Set with <b>Limiter Max</b>.</li>
   </ul>
 
   <h3>Output message</h3>
@@ -570,6 +709,33 @@ return msg;</pre>
 
 <script type="text/javascript">
   (function() {
+    // Marks the label of each tab whose pane holds an input that Node-RED has
+    // marked invalid (the class "input-error"), so that an error on a tab the user
+    // is not looking at is not hidden. It only reads the marks and sets a class on
+    // the tab label: it validates nothing and does not touch the node. Node-RED
+    // adds and removes the class on the first validation of the dialog and on each
+    // change, and rows show and hide, so one observer on the panes covers all of
+    // them. An input in a hidden row does not count.
+    function markTabsWithErrors(tabsId, contentId) {
+      var update = function() {
+        $("#" + contentId).children().each(function() {
+          var pane = this;
+          var marked = $(pane).find(".input-error").toArray().some(function(input) {
+            return $(input).closest(".form-row").css("display") !== "none";
+          });
+          $("#" + tabsId + " a[href='#" + pane.id + "']")
+            .toggleClass("bullmq-tab-error", marked)
+            .attr("title", marked ? "This tab has a setting that is not valid" : null);
+        });
+      };
+      new MutationObserver(update).observe($("#" + contentId)[0], {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style"]
+      });
+      update();
+    }
+
     function updateBullRunRows() {
       $(".bull-ack-timeout-row").toggle(
         $("#node-input-completionMode").val() === "manual"
@@ -621,8 +787,31 @@ return msg;</pre>
         return this.name || "bullmq run";
       },
       oneditprepare: function() {
+        // Tabs, as in the Node-RED MQTT broker dialog.
+        var tabs = RED.tabs.create({
+          id: "bullmq-run-tabs",
+          onchange: function(tab) {
+            $("#bullmq-run-tabs-content").children().hide();
+            $("#" + tab.id).show();
+            // RED.tabs marks the active tab with a class only; tell screen readers too.
+            $("#bullmq-run-tabs li a").each(function() {
+              $(this).attr({ role: "tab", "aria-selected": String($(this).attr("href") === "#" + tab.id) });
+            });
+          }
+        });
+        tabs.addTab({ id: "bullmq-run-tab-general", label: "General" });
+        tabs.addTab({ id: "bullmq-run-tab-advanced", label: "Advanced" });
         $("#node-input-completionMode").on("change", updateBullRunRows);
         updateBullRunRows();
+        tabs.activateTab("bullmq-run-tab-general");
+        markTabsWithErrors("bullmq-run-tabs", "bullmq-run-tabs-content");
+        // RED.tabs switches on mouseup only: Enter and Space open the focused tab.
+        $("#bullmq-run-tabs").on("keydown", "a", function(evt) {
+          if (evt.key === "Enter" || evt.key === " ") {
+            evt.preventDefault();
+            tabs.activateTab($(this).attr("href").slice(1));
+          }
+        });
       }
     });
   })();

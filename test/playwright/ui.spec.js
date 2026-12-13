@@ -102,6 +102,8 @@ async function importFlow(page, nodes) {
 // The config node dialog, open on a new or an existing config node.
 async function fillConfig(page, adapter, name, { schema, migrate } = {}) {
   const store = storeOf(adapter);
+  const tab = (label) =>
+    page.locator("#bullmq-config-tabs a").filter({ hasText: label }).click();
   await page.locator("#node-config-input-name").fill(name);
   if (adapter.name === "postgres") {
     await page.locator("#node-config-input-backend").selectOption("postgres");
@@ -110,8 +112,12 @@ async function fillConfig(page, adapter, name, { schema, migrate } = {}) {
   await page.locator("#node-config-input-port").fill(String(store.port));
   if (adapter.name === "postgres") {
     await page.locator("#node-config-input-database").fill(store.database);
+    await tab("Security");
     await page.locator("#node-config-input-username").fill(store.user);
     await page.locator("#node-config-input-password").fill(store.password);
+    if (schema || migrate === false) {
+      await tab("Advanced");
+    }
     if (schema) {
       await page.locator("#node-config-input-schema").fill(schema);
     }

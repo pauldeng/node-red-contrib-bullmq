@@ -142,8 +142,11 @@ test("@smoke toggles deployment and completion-specific rows", async ({
   });
   await expect(page.locator("#node-config-input-deployment")).toBeVisible();
   await page.locator("#node-config-input-deployment").selectOption("cluster");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator(".bull-db-row")).toBeHidden();
+  await openTab(page, CONFIG_TABS, "Connection");
   await page.locator("#node-config-input-deployment").selectOption("sentinel");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator(".bull-db-row")).toBeVisible();
   await page.locator("#node-config-dialog-cancel").click();
 });
@@ -167,6 +170,8 @@ test("telemetry fields toggle their rows and persist across dialog close and reo
     RED.editor.editConfig("", "bullmq-queue-server", "_ADD_");
   });
 
+  await page.locator("#node-config-input-name").fill("telemetry-queue");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator("#node-config-input-telemetry")).toBeVisible();
   await expect(
     page.locator("#node-config-input-telemetryServiceName"),
@@ -175,7 +180,6 @@ test("telemetry fields toggle their rows and persist across dialog close and reo
     page.locator("#node-config-input-telemetryMetrics"),
   ).toBeHidden();
 
-  await page.locator("#node-config-input-name").fill("telemetry-queue");
   await page.locator("#node-config-input-telemetry").check();
   await expect(
     page.locator("#node-config-input-telemetryServiceName"),
@@ -210,6 +214,7 @@ test("telemetry fields toggle their rows and persist across dialog close and reo
     RED.editor.editConfig("", "bullmq-queue-server", id);
   }, configId);
 
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator("#node-config-input-telemetry")).toBeChecked();
   await expect(
     page.locator("#node-config-input-telemetryServiceName"),
@@ -244,6 +249,8 @@ test("auto-removal fields are prefilled with bounded defaults and persist", asyn
   });
 
   // A new queue must arrive bounded: blank fields keep every job forever.
+  await page.locator("#node-config-input-name").fill("retention-queue");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator("#node-config-input-removeOnComplete")).toHaveValue(
     "1000",
   );
@@ -258,7 +265,6 @@ test("auto-removal fields are prefilled with bounded defaults and persist", asyn
   // asserts both fields declare validate: validateKeepCount, and
   // connections.test.js asserts the runtime rejects a negative count.
 
-  await page.locator("#node-config-input-name").fill("retention-queue");
   await page.locator("#node-config-input-removeOnComplete").fill("25");
   await page.locator("#node-config-input-removeOnFail").fill("");
   await page.locator("#node-config-dialog-ok").click();
@@ -296,6 +302,134 @@ async function openEditor(page) {
   });
 }
 
+// Tabs of the two tabbed dialogs, as in the Node-RED MQTT broker dialog.
+const CONFIG_TABS = "bullmq-config-tabs";
+const RUN_TABS = "bullmq-run-tabs";
+const openTab = (page, tabsId, label) =>
+  page.locator(`#${tabsId} a`).filter({ hasText: label }).click();
+// The dialog is open once oneditprepare has made its tabs: the rows exist from
+// the template on, but stay hidden until a tab shows them.
+async function openConfig(page, id = "_ADD_") {
+  await page.evaluate((id) => {
+    RED.editor.editConfig("", "bullmq-queue-server", id);
+  }, id);
+  await expect(page.locator(`#${CONFIG_TABS} a`)).toHaveCount(3);
+}
+const configIds = (names) => names.map((n) => `#node-config-input-${n}`);
+
+// A valid queue config node, so that a worker's only invalid setting is the one
+// a test sets. Returns its id.
+async function importQueue(page) {
+  return page.evaluate(() => {
+    const id = RED.nodes.id();
+    RED.view.importNodes([
+      {
+        id,
+        type: "bullmq-queue-server",
+        name: `queue-${id}`,
+        backend: "redis",
+        deployment: "single",
+        address: "127.0.0.1",
+        port: "6379",
+        removeOnComplete: "1000",
+        removeOnFail: "5000",
+      },
+    ]);
+    return id;
+  });
+}
+
+async function openNodeDialog(page, type, props = {}) {
+  await page.evaluate(
+    ([type, props]) => {
+      const def = RED.nodes.getType(type);
+      const node = {
+        id: RED.nodes.id(),
+        type,
+        z: RED.workspaces.active(),
+        _def: def,
+        x: 100,
+        y: 100,
+        inputs: def.inputs,
+        outputs: def.outputs,
+        wires: [],
+      };
+      for (const [key, entry] of Object.entries(def.defaults)) {
+        node[key] = entry.value;
+      }
+      Object.assign(node, props);
+      RED.nodes.add(node);
+      RED.editor.edit(node);
+    },
+    [type, props],
+  );
+  await expect(page.locator("#node-dialog-ok")).toBeVisible();
+  if (type === "bullmq run") {
+    await expect(page.locator(`#${RUN_TABS} a`)).toHaveCount(2);
+  }
+}
+
+// Every field of the config dialog, and the tab that holds it.
+const CONFIG_FIELDS = {
+  connection: [
+    "name",
+    "backend",
+    "deployment",
+    "address",
+    "port",
+    "clusterNodes",
+    "sentinels",
+    "sentinelMasterName",
+    "database",
+  ],
+  security: [
+    "username",
+    "password",
+    "sentinelUsername",
+    "sentinelPassword",
+    "tls",
+    "sentinelTls",
+    "tlsRejectUnauthorized",
+    "tlsServerName",
+    "tlsCa",
+    "tlsCert",
+    "tlsKey",
+  ],
+  advanced: [
+    "db",
+    "prefix",
+    "schema",
+    "max",
+    "migrate",
+    "removeOnComplete",
+    "removeOnFail",
+    "telemetry",
+    "telemetryServiceName",
+    "telemetryMetrics",
+  ],
+};
+const RUN_FIELDS = {
+  general: ["name", "queue", "completionMode", "ackTimeout", "concurrency"],
+  advanced: ["maxStartedAttempts", "limiterMax", "limiterDuration"],
+};
+
+// Clicks each tab, and expects the listed fields visible and every other
+// field of every tab hidden.
+async function expectTabs(page, tabsId, prefix, fields, visible) {
+  const all = Object.values(fields).flat();
+  for (const [tab, ids] of Object.entries(visible)) {
+    await openTab(page, tabsId, tab[0].toUpperCase() + tab.slice(1));
+    for (const id of all) {
+      const field = page.locator(`#${prefix}-${id}`);
+      if (ids.includes(id)) {
+        await expect(field, `${id} on ${tab}`).toBeVisible();
+      } else {
+        await expect(field, `${id} not on ${tab}`).toBeHidden();
+      }
+    }
+  }
+}
+
 test("@smoke PostgreSQL backend toggles its rows, keeps per-backend ports, and persists", async ({
   page,
 }) => {
@@ -307,23 +441,27 @@ test("@smoke PostgreSQL backend toggles its rows, keeps per-backend ports, and p
   // Redis is the default backend, so its topology rows own the dialog.
   await expect(page.locator("#node-config-input-backend")).toHaveValue("redis");
   await expect(page.locator("#node-config-input-deployment")).toBeVisible();
-  await expect(page.locator("#node-config-input-prefix")).toBeVisible();
   await expect(page.locator("#node-config-input-database")).toBeHidden();
   await expect(page.locator("#node-config-input-port")).toHaveValue("6379");
+  await openTab(page, CONFIG_TABS, "Advanced");
+  await expect(page.locator("#node-config-input-prefix")).toBeVisible();
+  await openTab(page, CONFIG_TABS, "Connection");
 
   await page.locator("#node-config-input-backend").selectOption("postgres");
 
   // Redis-shaped rows give way to the database rows; host and port are shared
   // and must stay, since PostgreSQL needs them too.
   await expect(page.locator("#node-config-input-deployment")).toBeHidden();
-  await expect(page.locator("#node-config-input-prefix")).toBeHidden();
-  await expect(page.locator("#node-config-input-db")).toBeHidden();
   await expect(page.locator("#node-config-input-address")).toBeVisible();
   await expect(page.locator("#node-config-input-port")).toBeVisible();
   await expect(page.locator("#node-config-input-database")).toBeVisible();
+  await openTab(page, CONFIG_TABS, "Advanced");
+  await expect(page.locator("#node-config-input-prefix")).toBeHidden();
+  await expect(page.locator("#node-config-input-db")).toBeHidden();
   await expect(page.locator("#node-config-input-schema")).toBeVisible();
   await expect(page.locator("#node-config-input-max")).toBeVisible();
   await expect(page.locator("#node-config-input-migrate")).toBeVisible();
+  await openTab(page, CONFIG_TABS, "Connection");
 
   // The shared port field follows the backend, and migrations match the
   // runtime default rather than an unchecked box.
@@ -344,9 +482,11 @@ test("@smoke PostgreSQL backend toggles its rows, keeps per-backend ports, and p
   await page.locator("#node-config-input-name").fill("postgres-queue");
   await page.locator("#node-config-input-port").fill("5432");
   await page.locator("#node-config-input-database").fill("bullmq");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await page.locator("#node-config-input-schema").fill("jobs");
   await page.locator("#node-config-input-max").fill("4");
   await page.locator("#node-config-input-migrate").uncheck();
+  await openTab(page, CONFIG_TABS, "Security");
   await page.locator("#node-config-input-password").fill("pg-password-secret");
   await page.locator("#node-config-input-tls").check();
   await page
@@ -386,9 +526,14 @@ test("@smoke PostgreSQL backend toggles its rows, keeps per-backend ports, and p
   await expect(page.locator("#node-config-input-database")).toHaveValue(
     "bullmq",
   );
+  await openTab(page, CONFIG_TABS, "Advanced");
   await expect(page.locator("#node-config-input-schema")).toHaveValue("jobs");
   await expect(page.locator("#node-config-input-max")).toHaveValue("4");
   await expect(page.locator("#node-config-input-migrate")).not.toBeChecked();
+  await openTab(page, CONFIG_TABS, "Security");
+  await expect(page.locator("#node-config-input-tls")).toBeChecked();
+  await expect(page.locator("#node-config-input-tlsCert")).toBeVisible();
+  await openTab(page, CONFIG_TABS, "Connection");
   await expect(page.locator("#node-config-input-deployment")).toBeHidden();
 
   await page.locator("#node-config-dialog-cancel").click();
@@ -404,7 +549,9 @@ test("Redis ignores an invalid hidden PostgreSQL pool size", async ({
 
   await page.locator("#node-config-input-name").fill("redis-hidden-pg");
   await page.locator("#node-config-input-backend").selectOption("postgres");
+  await openTab(page, CONFIG_TABS, "Advanced");
   await page.locator("#node-config-input-max").fill("0");
+  await openTab(page, CONFIG_TABS, "Connection");
   await page.locator("#node-config-input-backend").selectOption("redis");
   await page.locator("#node-config-dialog-ok").click();
   await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
@@ -510,6 +657,7 @@ test("Verify TLS is on for a new config and can be turned off, and the choice pe
   });
   await expect(page.locator("#node-config-input-name")).toBeVisible();
   await page.locator("#node-config-input-name").fill("unverified-queue");
+  await openTab(page, CONFIG_TABS, "Security");
   await page.locator("#node-config-input-tls").check();
   const verify = page.locator("#node-config-input-tlsRejectUnauthorized");
   await expect(verify).toBeChecked();
@@ -585,7 +733,9 @@ for (const [saved, expected] of [
       expect(await box.evaluate((el) => el.indeterminate)).toBe(true);
     }
     // TLS is on, so its rows (Verify TLS among them) are reachable.
+    await openTab(page, CONFIG_TABS, "Security");
     await expect(box).toBeVisible();
+    await openTab(page, CONFIG_TABS, "Connection");
     await page.locator("#node-config-input-name").fill(`${id}-after`);
     await page.locator("#node-config-dialog-ok").click();
     await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
@@ -625,6 +775,7 @@ test("a config with TLS set by ${USE_TLS} shows its TLS rows and keeps the refer
     ]);
     RED.editor.editConfig("", "bullmq-queue-server", id);
   }, id);
+  await openTab(page, CONFIG_TABS, "Security");
   await expect(page.locator("#node-config-input-tlsServerName")).toBeVisible();
   await page.locator("#node-config-input-tlsServerName").fill("redis.example");
   await page.locator("#node-config-dialog-ok").click();
@@ -634,4 +785,480 @@ test("a config with TLS set by ${USE_TLS} shows its TLS rows and keeps the refer
     return { tls: n.tls, tlsServerName: n.tlsServerName };
   }, id);
   expect(node).toEqual({ tls: "${USE_TLS}", tlsServerName: "redis.example" });
+});
+
+// Fields that show in every state of the config dialog.
+const BASE = {
+  connection: ["name", "backend"],
+  security: ["username", "password", "tls"],
+  advanced: ["removeOnComplete", "removeOnFail", "telemetry"],
+};
+const withFields = (extra) => ({
+  connection: [...BASE.connection, ...(extra.connection ?? [])],
+  security: [...BASE.security, ...(extra.security ?? [])],
+  advanced: [...BASE.advanced, ...(extra.advanced ?? [])],
+});
+const TLS_FIELDS = [
+  "tlsRejectUnauthorized",
+  "tlsServerName",
+  "tlsCa",
+  "tlsCert",
+  "tlsKey",
+];
+
+test("@smoke each config setting sits on its tab and a tab click shows its rows only", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await openConfig(page);
+  await expect(page.locator("#node-config-input-name")).toBeVisible();
+
+  // Redis standalone: the first tab is the open one.
+  await expectTabs(
+    page,
+    CONFIG_TABS,
+    "node-config-input",
+    CONFIG_FIELDS,
+    withFields({
+      connection: ["deployment", "address", "port"],
+      advanced: ["db", "prefix"],
+    }),
+  );
+
+  await openTab(page, CONFIG_TABS, "Connection");
+  await page.locator("#node-config-input-deployment").selectOption("cluster");
+  await expectTabs(
+    page,
+    CONFIG_TABS,
+    "node-config-input",
+    CONFIG_FIELDS,
+    withFields({
+      connection: ["deployment", "clusterNodes"],
+      advanced: ["prefix"],
+    }),
+  );
+
+  await openTab(page, CONFIG_TABS, "Connection");
+  await page.locator("#node-config-input-deployment").selectOption("sentinel");
+  await openTab(page, CONFIG_TABS, "Security");
+  await page.locator("#node-config-input-tls").check();
+  await page.locator("#node-config-input-sentinelTls").check();
+  await page.locator("#node-config-input-tls").uncheck();
+  await expectTabs(
+    page,
+    CONFIG_TABS,
+    "node-config-input",
+    CONFIG_FIELDS,
+    withFields({
+      connection: ["deployment", "sentinels", "sentinelMasterName"],
+      security: ["sentinelUsername", "sentinelPassword", "sentinelTls"],
+      advanced: ["db", "prefix"],
+    }),
+  );
+
+  // PostgreSQL with TLS and telemetry on.
+  await openTab(page, CONFIG_TABS, "Connection");
+  await page.locator("#node-config-input-backend").selectOption("postgres");
+  await openTab(page, CONFIG_TABS, "Security");
+  await page.locator("#node-config-input-tls").check();
+  await openTab(page, CONFIG_TABS, "Advanced");
+  await page.locator("#node-config-input-telemetry").check();
+  await expectTabs(
+    page,
+    CONFIG_TABS,
+    "node-config-input",
+    CONFIG_FIELDS,
+    withFields({
+      connection: ["address", "port", "database"],
+      security: TLS_FIELDS,
+      advanced: [
+        "schema",
+        "max",
+        "migrate",
+        "telemetryServiceName",
+        "telemetryMetrics",
+      ],
+    }),
+  );
+});
+
+test("@smoke each run setting sits on its tab and a tab click shows its rows only", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await openNodeDialog(page, "bullmq run");
+  await expectTabs(page, RUN_TABS, "node-input", RUN_FIELDS, {
+    general: ["name", "queue", "completionMode", "concurrency"],
+    advanced: ["maxStartedAttempts", "limiterMax", "limiterDuration"],
+  });
+  await openTab(page, RUN_TABS, "General");
+  await page.locator("#node-input-completionMode").selectOption("manual");
+  await expectTabs(page, RUN_TABS, "node-input", RUN_FIELDS, {
+    general: ["name", "queue", "completionMode", "ackTimeout", "concurrency"],
+    advanced: ["maxStartedAttempts", "limiterMax", "limiterDuration"],
+  });
+  await page.locator("#node-dialog-cancel").click();
+});
+
+test("the single-page nodes have no tabs", async ({ page }) => {
+  await openEditor(page);
+  for (const type of [
+    "bullmq cmd",
+    "bullmq job",
+    "bullmq events",
+    "bullmq flow",
+  ]) {
+    await openNodeDialog(page, type);
+    // Node-RED's own Properties, Description and Appearance tabs stay.
+    await expect(page.locator('.red-ui-tray [id^="bullmq-"]')).toHaveCount(0);
+    await page.locator("#node-dialog-cancel").click();
+    await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+  }
+});
+
+// The layout of every dialog and every tab. A label must stay on one line, a
+// control must sit beside its label, and nothing may run past its row.
+async function layoutProblems(page) {
+  return page.evaluate(() => {
+    const visible = (el) => el.getClientRects().length > 0;
+    const problems = [];
+    const rows = [...document.querySelectorAll(".red-ui-tray .form-row")];
+    for (const row of rows.filter(visible)) {
+      const label = row.querySelector(":scope > label");
+      if (!label || !visible(label)) continue;
+      const name = label.textContent.trim();
+      const style = getComputedStyle(label);
+      const line =
+        parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+      const box = label.getBoundingClientRect();
+      if (box.height > 1.5 * line) {
+        problems.push(`label "${name}" wraps (${box.height} > 1.5 x ${line})`);
+      }
+      const rowBox = row.getBoundingClientRect();
+      const controls = [
+        ...row.querySelectorAll(
+          ":scope > input, :scope > select, :scope > textarea, :scope > span, :scope > div",
+        ),
+      ].filter(visible);
+      for (const control of controls) {
+        const at = control.getBoundingClientRect();
+        const what = `${control.tagName.toLowerCase()} of "${name}"`;
+        if (at.top >= box.bottom) {
+          problems.push(`${what} sits below its label`);
+        }
+        if (at.right > rowBox.right + 0.5) {
+          problems.push(
+            `${what} runs past the row (${at.right} > ${rowBox.right})`,
+          );
+        }
+      }
+    }
+    return problems;
+  });
+}
+
+for (const [width, height] of [
+  [1280, 800],
+  [2560, 1440],
+]) {
+  test(`@smoke no label wraps and no control leaves its row at ${width}x${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await openEditor(page);
+    const check = async (where) =>
+      expect(await layoutProblems(page), where).toEqual([]);
+
+    // The config dialog on each backend, with TLS and telemetry on, and Sentinel.
+    await openConfig(page);
+    await expect(page.locator("#node-config-input-name")).toBeVisible();
+    await openTab(page, CONFIG_TABS, "Security");
+    await page.locator("#node-config-input-tls").check();
+    await openTab(page, CONFIG_TABS, "Advanced");
+    await page.locator("#node-config-input-telemetry").check();
+    for (const [backend, deployment] of [
+      ["redis", "single"],
+      ["redis", "sentinel"],
+      ["redis", "cluster"],
+      ["postgres", "single"],
+    ]) {
+      await openTab(page, CONFIG_TABS, "Connection");
+      await page.locator("#node-config-input-backend").selectOption(backend);
+      if (backend === "redis") {
+        await page
+          .locator("#node-config-input-deployment")
+          .selectOption(deployment);
+      }
+      if (deployment === "sentinel") {
+        await openTab(page, CONFIG_TABS, "Security");
+        await page.locator("#node-config-input-sentinelTls").check();
+      }
+      for (const tab of ["Connection", "Security", "Advanced"]) {
+        await openTab(page, CONFIG_TABS, tab);
+        await check(`config ${backend} ${deployment} ${tab}`);
+      }
+    }
+    await page.locator("#node-config-dialog-cancel").click();
+    await expect(page.locator("#node-config-dialog-cancel")).toHaveCount(0);
+
+    // The worker dialog, immediate and manual.
+    await openNodeDialog(page, "bullmq run", { completionMode: "manual" });
+    for (const tab of ["General", "Advanced"]) {
+      await openTab(page, RUN_TABS, tab);
+      await check(`run ${tab}`);
+    }
+    await page.locator("#node-dialog-cancel").click();
+    await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+
+    // The single-page dialogs.
+    for (const type of [
+      "bullmq cmd",
+      "bullmq job",
+      "bullmq events",
+      "bullmq flow",
+    ]) {
+      await openNodeDialog(page, type);
+      await check(type);
+      await page.locator("#node-dialog-cancel").click();
+      await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+    }
+  });
+}
+
+test("worker settings on both tabs persist across Done and reopen", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await openNodeDialog(page, "bullmq run");
+  await page.locator("#node-input-completionMode").selectOption("manual");
+  await page.locator("#node-input-ackTimeout").fill("45000");
+  await page.locator("#node-input-concurrency").fill("3");
+  await openTab(page, RUN_TABS, "Advanced");
+  await page.locator("#node-input-maxStartedAttempts").fill("7");
+  await page.locator("#node-input-limiterMax").fill("10");
+  await page.locator("#node-input-limiterDuration").fill("2000");
+  await page.locator("#node-dialog-ok").click();
+  await expect(page.locator("#node-dialog-ok")).toHaveCount(0);
+
+  const id = await page.evaluate(() => {
+    let found;
+    RED.nodes.eachNode((n) => {
+      if (n.type === "bullmq run" && n.limiterMax === "10") found = n.id;
+    });
+    return found;
+  });
+  expect(id).toBeTruthy();
+  await page.evaluate((id) => RED.editor.edit(RED.nodes.node(id)), id);
+  await expect(page.locator(`#${RUN_TABS} a`)).toHaveCount(2);
+  await expect(page.locator("#node-input-ackTimeout")).toHaveValue("45000");
+  await expect(page.locator("#node-input-concurrency")).toHaveValue("3");
+  await openTab(page, RUN_TABS, "Advanced");
+  await expect(page.locator("#node-input-maxStartedAttempts")).toHaveValue("7");
+  await expect(page.locator("#node-input-limiterMax")).toHaveValue("10");
+  await expect(page.locator("#node-input-limiterDuration")).toHaveValue("2000");
+  await page.locator("#node-dialog-cancel").click();
+});
+
+// RED.tabs switches on mouseup only, so the keyboard needs its own handler.
+test("the keyboard switches tabs with Enter and Space", async ({ page }) => {
+  await openEditor(page);
+  await openConfig(page);
+  const link = (label) =>
+    page.locator(`#${CONFIG_TABS} a`).filter({ hasText: label });
+  await link("Security").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#node-config-input-password")).toBeVisible();
+  await expect(page.locator("#node-config-input-name")).toBeHidden();
+  // Screen readers learn the active tab from role and aria-selected.
+  await expect(link("Security")).toHaveAttribute("role", "tab");
+  await expect(link("Security")).toHaveAttribute("aria-selected", "true");
+  await expect(link("Connection")).toHaveAttribute("aria-selected", "false");
+  await link("Advanced").focus();
+  await page.keyboard.press("Space");
+  await expect(page.locator("#node-config-input-removeOnFail")).toBeVisible();
+  await expect(page.locator("#node-config-input-password")).toBeHidden();
+  await page.locator("#node-config-dialog-cancel").click();
+  await expect(page.locator("#node-config-dialog-cancel")).toHaveCount(0);
+
+  await openNodeDialog(page, "bullmq run");
+  await page.locator(`#${RUN_TABS} a`).filter({ hasText: "Advanced" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#node-input-limiterMax")).toBeVisible();
+  await expect(page.locator("#node-input-concurrency")).toBeHidden();
+  await expect(
+    page.locator(`#${RUN_TABS} a`).filter({ hasText: "Advanced" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await page.locator("#node-dialog-cancel").click();
+});
+
+test("opening and cancelling a dialog does not flag the node invalid", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const id = `tabside${Date.now().toString(16)}`;
+  // The trailing space is valid for the node, but a number input shows it blank.
+  await page.evaluate((id) => {
+    RED.view.importNodes([
+      {
+        id,
+        type: "bullmq run",
+        queue: "",
+        limiterMax: "10",
+        limiterDuration: "1000 ",
+        x: 100,
+        y: 100,
+        wires: [[]],
+      },
+    ]);
+  }, id);
+  const state = () =>
+    page.evaluate((id) => {
+      const node = RED.nodes.node(id);
+      return { valid: node.valid, errors: node.validationErrors };
+    }, id);
+  const before = await state();
+  await page.evaluate((id) => RED.editor.edit(RED.nodes.node(id)), id);
+  await expect(page.locator(`#${RUN_TABS} a`)).toHaveCount(2);
+  await page.locator("#node-dialog-cancel").click();
+  await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+  expect(await state()).toEqual(before);
+  expect(
+    await page.evaluate((id) => RED.nodes.node(id).dirty, id),
+    "cancel must leave the node unchanged",
+  ).not.toBe(true);
+});
+
+// Opening a dialog and cancelling must leave the node and its parent subflow
+// exactly as they were.
+test("opening and cancelling a subflow-scoped dialog leaves the subflow unchanged", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const stamp = `tabsub${Date.now().toString(16)}`;
+  const queue = await importQueue(page);
+  await page.evaluate(
+    ([stamp, queue]) => {
+      RED.view.importNodes(
+        [
+          { id: `${stamp}f`, type: "subflow", name: stamp, in: [], out: [] },
+          {
+            id: `${stamp}w`,
+            type: "bullmq run",
+            z: `${stamp}f`,
+            queue,
+            // The trailing space is valid for the node, but a number input
+            // shows it blank.
+            limiterMax: "10",
+            limiterDuration: "1000 ",
+            x: 100,
+            y: 100,
+            wires: [[]],
+          },
+          {
+            id: `${stamp}c`,
+            type: "bullmq-queue-server",
+            z: `${stamp}f`,
+            name: `${stamp}c`,
+            backend: "redis",
+            deployment: "single",
+            address: "127.0.0.1",
+            port: "6379",
+            removeOnComplete: "1000",
+            removeOnFail: "5000",
+          },
+        ],
+        { generateIds: false, addFlow: false },
+      );
+    },
+    [stamp, queue],
+  );
+  // Put the subflow in a state that revalidating it would change, then expect
+  // that state back after each dialog.
+  await page.evaluate((stamp) => {
+    const subflow = RED.nodes.subflow(`${stamp}f`);
+    // The worker is valid as saved, but its dialog reads the blank input.
+    RED.nodes.node(`${stamp}w`).valid = true;
+    subflow.valid = "untouched";
+    subflow.dirty = false;
+    subflow.validationErrors = ["untouched"];
+  }, stamp);
+  const state = () =>
+    page.evaluate((id) => {
+      const subflow = RED.nodes.subflow(id);
+      return {
+        valid: subflow.valid,
+        dirty: subflow.dirty,
+        changed: subflow.changed,
+        errors: subflow.validationErrors,
+      };
+    }, `${stamp}f`);
+  const before = await state();
+
+  await page.evaluate((id) => RED.editor.edit(RED.nodes.node(id)), `${stamp}w`);
+  await expect(page.locator(`#${RUN_TABS} a`)).toHaveCount(2);
+  await page.locator("#node-dialog-cancel").click();
+  await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+  expect(await state(), "worker dialog").toEqual(before);
+
+  await openConfig(page, `${stamp}c`);
+  await page.locator("#node-config-dialog-cancel").click();
+  await expect(page.locator("#node-config-dialog-cancel")).toHaveCount(0);
+  expect(await state(), "config dialog").toEqual(before);
+});
+
+// Node-RED marks an input that is not valid. A tab whose pane holds a marked
+// input shows an error mark on its label, so the error is not hidden on a tab
+// the user is not looking at. The dialog always opens on its first tab.
+test("a tab with an invalid setting shows an error mark until the value is fixed", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const id = `tabmark${Date.now().toString(16)}`;
+  await page.evaluate((id) => {
+    RED.view.importNodes([
+      {
+        id,
+        type: "bullmq-queue-server",
+        name: id,
+        backend: "redis",
+        deployment: "single",
+        address: "127.0.0.1",
+        port: "6379",
+        removeOnComplete: "-1",
+        removeOnFail: "5000",
+      },
+    ]);
+  }, id);
+  await openConfig(page, id);
+  const link = (label) =>
+    page.locator(`#${CONFIG_TABS} a`).filter({ hasText: label });
+  // The first tab is open, and only the tab that holds the error is marked.
+  await expect(page.locator("#node-config-input-name")).toBeVisible();
+  await expect(link("Advanced")).toHaveClass(/bullmq-tab-error/);
+  await expect(link("Connection")).not.toHaveClass(/bullmq-tab-error/);
+  await expect(link("Security")).not.toHaveClass(/bullmq-tab-error/);
+
+  await link("Advanced").click();
+  // Node-RED validates on change, keyup and paste, and fill sends none of them.
+  const keep = page.locator("#node-config-input-removeOnComplete");
+  await keep.fill("10");
+  await keep.dispatchEvent("change");
+  await expect(link("Advanced")).not.toHaveClass(/bullmq-tab-error/);
+  await keep.fill("-1");
+  await keep.dispatchEvent("change");
+  await expect(link("Advanced")).toHaveClass(/bullmq-tab-error/);
+  await page.locator("#node-config-dialog-cancel").click();
+  await expect(page.locator("#node-config-dialog-cancel")).toHaveCount(0);
+
+  // A worker: a limiter with a max and no duration marks Advanced.
+  await openNodeDialog(page, "bullmq run", {
+    queue: await importQueue(page),
+    limiterMax: "5",
+  });
+  const runLink = (label) =>
+    page.locator(`#${RUN_TABS} a`).filter({ hasText: label });
+  await expect(page.locator("#node-input-concurrency")).toBeVisible();
+  await expect(runLink("Advanced")).toHaveClass(/bullmq-tab-error/);
+  await expect(runLink("General")).not.toHaveClass(/bullmq-tab-error/);
+  await page.locator("#node-dialog-cancel").click();
 });

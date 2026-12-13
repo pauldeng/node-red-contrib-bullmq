@@ -31,33 +31,9 @@ test("editor defines templates and registrations for all node types", () => {
   }
 });
 
-test("config editor exposes deployment, cluster, sentinel, auth, and TLS fields", () => {
-  for (const field of [
-    "backend",
-    "deployment",
-    "database",
-    "schema",
-    "max",
-    "migrate",
-    "clusterNodes",
-    "sentinels",
-    "sentinelMasterName",
-    "username",
-    "password",
-    "sentinelUsername",
-    "sentinelPassword",
-    "tls",
-    "sentinelTls",
-    "tlsRejectUnauthorized",
-    "tlsServerName",
-    "prefix",
-    "telemetry",
-    "telemetryServiceName",
-    "telemetryMetrics",
-  ]) {
-    assert.match(html, new RegExp(`node-config-input-${field}`));
-  }
-});
+// Which field sits on which tab, the row toggles per backend and deployment,
+// and the per-backend port memory are checked live in editor.spec.js ("each
+// config setting sits on its tab", "PostgreSQL backend toggles its rows").
 
 test("auto-removal fields accept only blank or non-negative whole numbers", () => {
   for (const field of ["removeOnComplete", "removeOnFail"]) {
@@ -91,24 +67,6 @@ test("the PostgreSQL pool max accepts blank but not zero", () => {
   assert.match(
     html,
     /return this\.backend !== "postgres" \|\| validatePoolMax\(value\);/,
-  );
-});
-
-test("backend selection drives row visibility and preserves per-backend ports", () => {
-  // Redis-only rows hide on PostgreSQL and vice versa, and host/port stay
-  // visible for PostgreSQL even though they carry the Redis standalone class.
-  assert.match(html, /\$\("\.bull-redis-row"\)\.toggle\(!postgres\)/);
-  assert.match(html, /\$\("\.bull-postgres-row"\)\.toggle\(postgres\)/);
-  assert.match(
-    html,
-    /\$\("\.bull-single-row"\)\.toggle\(postgres \|\| deployment === "single"\)/,
-  );
-  // One saved field, with one in-dialog value per backend so switching modes
-  // never destroys a deliberate custom value.
-  assert.match(html, /portValues/);
-  assert.match(
-    html,
-    /portValues\[activeBackend\] = String\(portField\.val\(\)\)/,
   );
 });
 
@@ -318,8 +276,8 @@ test("worker fields use positive integer and paired limiter validation", () => {
 
 test("editor hides irrelevant rows and teaches configured completion", () => {
   assert.match(html, /id="node-config-input-name" placeholder="email-jobs"/);
-  assert.match(html, /class="form-row bull-db-row"/);
-  assert.match(html, /class="form-row bull-ack-timeout-row"/);
+  // The rows toggling with the deployment and the completion mode is checked
+  // live in editor.spec.js ("toggles deployment and completion-specific rows").
   assert.match(helpBlock("bullmq job"), /delete msg\.cmd;/);
 });
 
@@ -327,6 +285,5 @@ test("telemetry fields default off and have their own rows", () => {
   assert.match(html, /telemetry:\s*\{\s*value:\s*false\s*\}/);
   assert.match(html, /telemetryServiceName:\s*\{\s*value:\s*""\s*\}/);
   assert.match(html, /telemetryMetrics:\s*\{\s*value:\s*false\s*\}/);
-  assert.match(html, /class="form-row bull-telemetry-row"/);
   // The rows toggling with the box is checked live in editor.spec.js.
 });

@@ -4,6 +4,16 @@
 
 Configures queue name, backend, connection, credentials, and TLS.
 
+The dialog has three tabs. Every setting is on one tab. The dialog opens on the first tab. A red dot on a tab label shows that the tab holds a setting that is not valid.
+
+- **Connection**: Queue (the queue name), Backend, and the connection. For Redis, Deployment, then Host and Port (standalone), Cluster Nodes, or Sentinels and Master. For PostgreSQL, Host, Port, and Database Name.
+- **Security**: Username, Password, and TLS. Verify TLS, TLS Server Name, CA, Client Cert, and Client Key show when TLS is on. Sentinel User, Sentinel Pass, and Sentinel TLS show for Redis Sentinel only.
+- **Advanced**: the Redis Database number and Prefix, the PostgreSQL Schema, Pool Max, and Migrations, Completed and Failed (auto-removal), and Telemetry (Service Name and Metrics).
+
+The tabs change the layout only. The saved properties are the same.
+
+An environment variable can set TLS, Verify TLS, Sentinel TLS, Migrations, Telemetry, or Metrics. Write the value as `${NAME}` or `$(NAME)`. The dialog cannot know the value, so it shows an undetermined checkbox. The rows that depend on a box stay visible while it is undetermined. The dialog keeps the reference when you save. If you click the box, the reference is replaced by true or false.
+
 `backend` selects where BullMQ stores the queue. Absent or blank means `redis`, so a flow saved before the field existed keeps working unchanged.
 
 - `redis`: the deployment modes, key prefix, and Redis database number below.
@@ -59,6 +69,8 @@ Completion modes:
 
 - `immediate`: complete after sending the message.
 - `manual`: wait for downstream `bullmq job` acknowledgement. Fails the job after the ack timeout; set the timeout to `0` to wait indefinitely.
+
+The dialog has two tabs. **General** has Name, Queue, Completion, Ack Timeout (manual completion only), and Concurrency. **Advanced** has Max Started Attempts, Limiter Max, and Limiter Duration. The dialog opens on the first tab. A red dot on a tab label shows that the tab holds a setting that is not valid.
 
 Concurrency and Max Started Attempts must be positive integers. Max Started Attempts defaults to 100 and bounds reprocessing loops from transitions that do not increment `attemptsMade`, including `moveToWait` and `moveToDelayed`. BullMQ fails the job unrecoverably before its processor runs for the 101st time. The optional limiter maximum and duration must either both be blank or both be positive integers.
 

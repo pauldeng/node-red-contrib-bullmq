@@ -73,19 +73,39 @@ for (const [width, height] of SIZES) {
       await expect(page.locator("#node-config-input-backend")).toBeVisible();
       await page.locator("#node-config-dialog-ok").click({ trial: true });
       await prepare();
-      await shot(`bullmq-queue-server-${variant}`);
+      // One shot per tab.
+      for (const tab of ["Connection", "Security", "Advanced"]) {
+        await page
+          .locator("#bullmq-config-tabs a")
+          .filter({ hasText: tab })
+          .click();
+        await shot(`bullmq-queue-server-${variant}-${tab.toLowerCase()}`);
+      }
       await page.locator("#node-config-dialog-cancel").click();
       await expect(page.locator("#node-config-dialog-cancel")).toHaveCount(0);
     };
     const tls = page.locator("#node-config-input-tls");
 
     await configDialog("redis", async () => {});
-    await configDialog("redis-tls", () => tls.check());
+    await configDialog("redis-tls", async () => {
+      await page
+        .locator("#bullmq-config-tabs a")
+        .filter({ hasText: "Security" })
+        .click();
+      await tls.check();
+    });
+    await configDialog("redis-sentinel", () =>
+      page.locator("#node-config-input-deployment").selectOption("sentinel"),
+    );
     await configDialog("postgres", () =>
       page.locator("#node-config-input-backend").selectOption("postgres"),
     );
     await configDialog("postgres-tls", async () => {
       await page.locator("#node-config-input-backend").selectOption("postgres");
+      await page
+        .locator("#bullmq-config-tabs a")
+        .filter({ hasText: "Security" })
+        .click();
       await tls.check();
     });
 
@@ -113,7 +133,17 @@ for (const [width, height] of SIZES) {
       // The tray slides in: a trial click waits until its button is stable and not covered.
       await page.locator("#node-dialog-ok").click({ trial: true });
       await prepare?.();
-      await shot(`${type}-${variant}`);
+      if (type === "bullmq run") {
+        for (const tab of ["General", "Advanced"]) {
+          await page
+            .locator("#bullmq-run-tabs a")
+            .filter({ hasText: tab })
+            .click();
+          await shot(`${type}-${variant}-${tab.toLowerCase()}`);
+        }
+      } else {
+        await shot(`${type}-${variant}`);
+      }
       await page.locator("#node-dialog-cancel").click();
       await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
     };
