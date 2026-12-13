@@ -209,7 +209,7 @@ return msg;
 
 Set `tz`. Without it, the pattern uses the time zone of the Node-RED server. Quartz syntax is different. In cron-parser, `?` means the same as `*`, Monday is `1`, and Sunday is `0` or `7`. In Quartz, Sunday is `1`. Use day names (`MON-FRI`) to avoid the mistake. A Quartz year field does not work.
 
-To see the next run time, send `getJobScheduler` with the same `msg.schedulerId` and read `next`. The [nodecron tester](https://www.nodecron.com/cron-tester.html) reads a 6-field expression (seconds first) back in plain English. It does not show run times. Guide: [BullMQ repeat strategies](https://docs.bullmq.io/guide/job-schedulers/repeat-strategies).
+To see the next run time, send `getJobScheduler` with the same `msg.schedulerId` and read `next`. The [nodecron tester](https://www.nodecron.com/cron-tester.html) reads a 6-field expression (seconds first) back in plain English. It does not show run times. When BullMQ rejects a pattern, the node reports an error. If no Catch node handles the error, the error shows in the Debug sidebar and the Node-RED log. If a Catch node handles the error, the error goes only to the Catch nodes and is not logged. To see the error in both places, wire the Catch node to a Debug node. In the Debug node, set Output to `msg.error.message`. Then select debug window and system console. Guide: [BullMQ repeat strategies](https://docs.bullmq.io/guide/job-schedulers/repeat-strategies).
 
 `getJobScheduler` and `getJobSchedulers` return `key`, `name`, `next`, `iterationCount`, and each of `pattern`, `every`, `limit`, `offset`, `tz`, `startDate` and `endDate` that is set.
 
