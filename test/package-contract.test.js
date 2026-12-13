@@ -80,7 +80,7 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.engines?.node, ">=24");
   assert.equal(packageJson["node-red"]?.version, ">=5.0.0 <6");
 
-  assert.equal(packageJson.devDependencies?.["@playwright/test"], "1.62.1");
+  assert.equal(packageJson.devDependencies?.["@playwright/test"], "1.66.0");
 
   // Optional peers: declared so the version contract is visible, optional so a
   // Redis-only install pulls neither, and pinned as devDependencies so the
@@ -99,9 +99,9 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
     assert.equal(packageJson.dependencies?.[peer], undefined);
   }
   assert.equal(packageJson.peerDependencies?.pg, ">=8.0.0");
-  assert.equal(packageJson.devDependencies?.pg, "8.23.0");
-  assert.equal(packageJson.devDependencies?.["node-red"], "5.0.4");
-  assert.equal(packageJson.devDependencies?.prettier, "3.9.6");
+  assert.equal(packageJson.devDependencies?.pg, "8.23.1");
+  assert.equal(packageJson.devDependencies?.["node-red"], "5.0.10");
+  assert.equal(packageJson.devDependencies?.prettier, "3.10.2");
   // test/helpers/otel-recorder.js imports it directly in the Node-RED child.
   assert.equal(packageJson.devDependencies?.["@opentelemetry/api"], "1.10.0");
   // Runtime tests drive a real Node-RED child process; the in-process helper is gone.

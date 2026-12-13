@@ -387,7 +387,7 @@ liveTest(
 // survives when host (this package's `address` field) is a literal IP?
 //
 // Read directly from the installed package (node_modules/pg/lib/connection.js,
-// Connection.prototype.upgradeToSSL, pg@8.23.0):
+// Connection.prototype.upgradeToSSL, pg@8.23.1):
 //
 //   if (self.ssl !== true) {
 //     Object.assign(options, self.ssl)      // <- our ssl.servername lands here

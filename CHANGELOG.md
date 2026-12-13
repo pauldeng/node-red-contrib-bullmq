@@ -37,7 +37,7 @@ All notable changes to this package are documented here.
 - Rejected `addBulk` entries that carry repeat options, pointing at the Job Scheduler commands instead.
 - Added a `postgres_backend.json` example, and a `scheduled_notifications.json` example covering a delayed notification series built from ISO-8601 instants plus a cron Job Scheduler that carries its message in the template.
 - The integration suite runs its backend-neutral flows against both Redis and PostgreSQL, with standing live coverage for every `msg.cmd` and every `bullmq job` action, and the Docker matrix gains `postgres-plain` and `postgres-tls` fixtures.
-- Updated development dependencies: @playwright/test 1.62.1, node-red 5.0.4, prettier 3.9.6.
+- Updated development dependencies: @playwright/test 1.66.0, node-red 5.0.10, pg 8.23.1, prettier 3.10.2.
 
 ## 1.0.3 - 2026-07-20
 

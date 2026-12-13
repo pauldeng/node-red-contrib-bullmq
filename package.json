@@ -80,12 +80,12 @@
   },
   "devDependencies": {
     "@opentelemetry/api": "1.10.0",
-    "@playwright/test": "1.62.1",
+    "@playwright/test": "1.66.0",
     "bullmq-otel": "2.0.1",
     "c8": "12.0.0",
     "markdownlint-cli2": "0.24.2",
-    "node-red": "5.0.4",
-    "pg": "8.23.0",
-    "prettier": "3.9.6"
+    "node-red": "5.0.10",
+    "pg": "8.23.1",
+    "prettier": "3.10.2"
   }
 }
