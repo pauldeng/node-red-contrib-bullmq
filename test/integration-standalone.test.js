@@ -307,6 +307,33 @@ function messageFromExampleFunction(exampleFlow, nodeId, msg) {
 for (const adapter of ADAPTERS) {
   liveTest(
     adapter,
+    "a default config node gives no old-schema warning",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("noold");
+      const start = nr.mark();
+      await nr.deploy(
+        flow(
+          queueNode(adapter, store, $("queue"), "noldcasts"),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          fence($("fence")),
+        ),
+      );
+      await request(nr, $, "cmd", { cmd: "add", payload: "x" });
+      const settled = await logFence(nr, $("fence"));
+      assert.deepEqual(
+        nr
+          .history(start, settled)
+          .filter((r) => r.kind === "log" && /PostgreSQL schema/.test(r.data)),
+        [],
+      );
+    },
+  );
+}
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
     "flow adds, runs, and manages BullMQ v6 schedulers",
     {},
     async ({ store, nr }) => {

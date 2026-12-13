@@ -11,7 +11,11 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { expect, test } = require("@playwright/test");
 
 const { flow, inject } = require("../helpers/flows");
-const { ADAPTERS, postgresClient } = require("../helpers/stores");
+const {
+  ADAPTERS,
+  buildSchemaAt,
+  postgresClient,
+} = require("../helpers/stores");
 
 // Screenshots for a human to review, only when UI_SCREENSHOT_DIR is set (never in CI). Every
 // password input is masked. `snap(step)` is set per test and writes
@@ -115,14 +119,14 @@ async function fillConfig(page, adapter, name, { schema, migrate } = {}) {
     await tab("Security");
     await page.locator("#node-config-input-username").fill(store.user);
     await page.locator("#node-config-input-password").fill(store.password);
-    if (schema || migrate === false) {
+    if (schema || migrate !== undefined) {
       await tab("Advanced");
     }
     if (schema) {
       await page.locator("#node-config-input-schema").fill(schema);
     }
-    if (migrate === false) {
-      await page.locator("#node-config-input-migrate").uncheck();
+    if (migrate !== undefined) {
+      await page.locator("#node-config-input-migrate").setChecked(migrate);
     }
   }
   await snap("config-dialog");
@@ -680,6 +684,86 @@ for (const adapter of ADAPTERS) {
   );
 
   if (b === "postgres") {
+    scenario(
+      "migrations off on a schema at 0004 warns in the debug sidebar",
+      {},
+      async ({ page, queue, store }) => {
+        const schema = `ui_${uid()}`;
+        const client = postgresClient(store);
+        await client.connect();
+        try {
+          await buildSchemaAt(client, schema, 4);
+        } finally {
+          await client.end();
+        }
+        await deployFlow(page, adapter, queue, [cmdNode(300, 60)], {
+          schema,
+          migrate: false,
+        });
+        // The queue still runs: connected, not the failure status.
+        await expect(status(page, "cmd")).toHaveText("connected");
+        const warning = page
+          .locator(".red-ui-debug-msg-level-30")
+          .filter({ hasText: "is at migration 0004_relay" });
+        await expect(warning).toHaveCount(1);
+        await expect(warning).toContainText(`PostgreSQL schema "${schema}"`);
+        // The sidebar shortens a long string; expanding it shows the whole text.
+        await warning.locator(".red-ui-debug-msg-expandable").first().click();
+        await expect(warning).toContainText("0005_flow_parent_release");
+        await expect(warning).toContainText("turn Migrations on once");
+        await snap("warning");
+      },
+    );
+
+    scenario(
+      "turning Migrations on once migrates the schema from the editor",
+      {},
+      async ({ page, queue, store }) => {
+        const schema = `ui_${uid()}`;
+        const client = postgresClient(store);
+        await client.connect();
+        try {
+          await buildSchemaAt(client, schema, 4);
+          const options = { schema, migrate: false };
+          await deployFlow(
+            page,
+            adapter,
+            queue,
+            [
+              sender("add job", { cmd: "add", payload: "x" }, 300, 60),
+              cmdNode(550, 60, ["reply"]),
+              sidebar("reply", "payload.name", 800, 60),
+            ],
+            options,
+          );
+          const warning = page
+            .locator(".red-ui-debug-msg-level-30")
+            .filter({ hasText: "is at migration 0004_relay" });
+          await expect(warning).toHaveCount(1);
+
+          // The first documented way: Migrations on once.
+          await configure(page, adapter, node(page, "cmd"), queue, {
+            schema,
+            migrate: true,
+          });
+          await deploy(page);
+          await expect(status(page, "cmd")).toHaveText("connected");
+          const { rows } = await client.query(
+            `SELECT count(*)::int AS n FROM "${schema}".migration`,
+          );
+          expect(rows[0].n).toBe(require("bullmq").LATEST_SCHEMA_VERSION);
+
+          // Off again deploys and connects. "No warning" is proved by the harness tests, which can
+          // wait for the check's debug log line; this browser run cannot read the server log.
+          await configure(page, adapter, node(page, "cmd"), queue, options);
+          await deploy(page);
+          await expect(status(page, "cmd")).toHaveText("connected");
+        } finally {
+          await client.end();
+        }
+      },
+    );
+
     scenario(
       "migrations off on a fresh custom schema shows the failure status",
       {},

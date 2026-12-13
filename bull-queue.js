@@ -16,6 +16,7 @@ const {
   Worker,
 } = require("bullmq");
 const IORedis = require("ioredis");
+const { oldSchemaNotice } = require("./lib/schema-notice");
 const { setTimeout: sleep } = require("node:timers/promises");
 
 const {
@@ -522,7 +523,39 @@ module.exports = function registerBullMQNodes(RED) {
       // with no value so close/redeploy still walks it, but has nothing raw to
       // close.
       node.resources.set(resource, connection);
+      if (isPostgres && !node.config.postgres.migrate) {
+        void warnIfSchemaOld(resource, owner);
+      }
       return { resource, connection };
+    }
+
+    // With Migrations off nothing brings an old schema up to date, and BullMQ's own readiness
+    // check accepts it silently. Once per start of this resource's connection (deploy, restart):
+    // BullMQ's pool reconnects after a lost connection with no event, so that case has no hook.
+    // The query rides the resource's own pool; no extra connection is opened.
+    async function warnIfSchemaOld(resource, owner) {
+      try {
+        const backend = resource.getBackend();
+        await backend.waitUntilReady();
+        if (!node.resources.has(resource)) {
+          return;
+        }
+        const schema = backend.connection.schema;
+        const text = await oldSchemaNotice(backend.connection.pool, schema, {
+          onSkip: (err) =>
+            owner.debug(`PostgreSQL schema check skipped: ${err.message}`),
+        });
+        // A result that arrives after the resource closed must not warn.
+        if (node.resources.has(resource)) {
+          if (text) {
+            owner.warn(text);
+          }
+          // The completion signal tests wait on; debug level keeps it out of a normal log.
+          owner.debug(`PostgreSQL schema check done for ${schema}`);
+        }
+      } catch {
+        // Readiness failures are reported by their own paths.
+      }
     }
 
     node.getQueue = function getQueue() {

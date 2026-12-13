@@ -8,6 +8,12 @@
 // and migration state. The one exception is the mid-job close test, which runs the nodes in
 // process; see the comment on it.
 const assert = require("node:assert/strict");
+const { execFile } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { promisify } = require("node:util");
+const execFileAsync = promisify(execFile);
 const { EventEmitter, on, once } = require("node:events");
 const { setTimeout: sleep } = require("node:timers/promises");
 const test = require("node:test");
@@ -17,8 +23,13 @@ const {
   LATEST_SCHEMA_VERSION,
   SchemaMigrationRequiredError,
 } = require("bullmq");
+// Not public API: the list of migrations BullMQ ships. test/schema-notice.test.js fails first
+// if a BullMQ upgrade moves it.
+const { MIGRATIONS } = require("bullmq/dist/cjs/postgres/migrations");
+const { oldSchemaNotice } = require("../lib/schema-notice");
 const registerBullMQNodes = require("../bull-queue");
 const { debug, fence, flow } = require("./helpers/flows");
+const { childEnv } = require("./helpers/node-red");
 const {
   SETUP_MS,
   createLiveSuite,
@@ -32,6 +43,7 @@ const {
 } = require("./helpers/live");
 const {
   POSTGRES_ADAPTER,
+  buildSchemaAt,
   dockerAvailable,
   postgresClient,
   startPostgres,
@@ -974,5 +986,296 @@ liveTest(
         "the ledger must reach the schema version this BullMQ ships",
       );
     });
+  },
+);
+
+async function buildSchemaAtVersion(store, upTo) {
+  await withClient(store, (client) =>
+    buildSchemaAt(client, DEFAULT_SCHEMA, upTo),
+  );
+}
+
+// A warning from any node (the config node's queue, a worker, events, flow).
+const OLD_SCHEMA_WARNING = /\[warn\] \[[^\]]+\] PostgreSQL schema/;
+const CHECK_DONE = /\[debug\] \[[^\]]+\] PostgreSQL schema check done for/;
+
+// Resolves once `count` schema checks (one per PostgreSQL resource created by the deploy at
+// `start`) have finished, so a "no warning" assertion cannot run before the check does.
+async function schemaChecksDone(nr, start, count) {
+  const done = (l) => CHECK_DONE.test(l);
+  await nr.waitFor("log", done, {
+    after: start,
+    sequence: Array(count - 1).fill(done),
+  });
+}
+
+async function ledgerVersions(store) {
+  return withClient(store, async (client) => {
+    const { rows } = await client.query(
+      `SELECT version FROM "${DEFAULT_SCHEMA}".migration ORDER BY version`,
+    );
+    return rows.map((row) => row.version);
+  });
+}
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: migrations off against a schema at 0004 warns, at each deploy, and the node still works",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "oldschema");
+    await buildSchemaAtVersion(store, 4);
+    const before = await ledgerVersions(store);
+    assert.deepEqual(before, [1, 2, 3, 4]);
+
+    for (const n of [1, 2]) {
+      const $ = scope(`oldschema${n}`);
+      const start = nr.mark();
+      await nr.deploy(
+        flow(
+          queueNode(store, $("queue"), "oldschemacasts", { migrate: false }),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          fence($("fence")),
+        ),
+      );
+      const warned = await nr.waitFor(
+        "log",
+        (l) => OLD_SCHEMA_WARNING.test(l),
+        { after: start },
+      );
+      const text = warned.data;
+      assert.ok(text.includes(`"${DEFAULT_SCHEMA}"`), text);
+      assert.ok(text.includes("0004_relay"), text);
+      assert.ok(text.includes(MIGRATIONS.at(-1).name), text);
+      assert.ok(text.includes("0005_flow_parent_release"), text);
+      assert.ok(text.includes("0006_dedup_reschedule"), text);
+      assert.match(text, /turn Migrations on once/i);
+      assert.ok(!/password/i.test(text), "no secret in the warning");
+
+      // Still works, and a warning is not an error: no Catch node fires, no error log line.
+      const added = await request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "on an old schema",
+      });
+      assert.equal(added.payload.name, "default");
+      const settled = await logFence(nr, $("fence"));
+      const records = nr.history(start, settled);
+      assert.equal(
+        records.filter(
+          (r) => r.kind === "log" && OLD_SCHEMA_WARNING.test(r.data),
+        ).length,
+        1,
+        "exactly one warning per connection of the shared queue",
+      );
+      assert.deepEqual(
+        records.filter((r) => r.kind === "log" && /\[error\]/.test(r.data)),
+        [],
+      );
+    }
+    assert.deepEqual(await ledgerVersions(store), before, "read only");
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: migrations off against an up-to-date schema gives no old-schema warning",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "currentschema");
+    await buildSchemaAtVersion(store, LATEST_SCHEMA_VERSION);
+    const $ = scope("currentschema");
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "currentschemacasts", { migrate: false }),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        {
+          id: $("run"),
+          type: "bullmq run",
+          queue: $("queue"),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[]],
+        },
+        fence($("fence")),
+      ),
+    );
+    // The shared queue and the worker each check once; no warning may come after both are done.
+    await schemaChecksDone(nr, start, 2);
+    await request(nr, $, "cmd", { cmd: "add", payload: "current" });
+    const settled = await logFence(nr, $("fence"));
+    assert.deepEqual(
+      nr
+        .history(start, settled)
+        .filter((r) => r.kind === "log" && OLD_SCHEMA_WARNING.test(r.data)),
+      [],
+    );
+  },
+);
+
+// The two ways the warning tells a user to migrate, followed as written. Each starts from the
+// schema at 0004 that triggers the warning, and ends with a complete ledger, a feature of a
+// migration that was missing (0006, deduplication.reschedule) working, and no warning with
+// Migrations off again.
+const ALL_VERSIONS = MIGRATIONS.map((m) => m.version);
+
+async function deployOldCmd(nr, store, $, migrate) {
+  const start = nr.mark();
+  await nr.deploy(
+    flow(
+      queueNode(store, $("queue"), "migpath", { migrate }),
+      through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+      fence($("fence")),
+    ),
+  );
+  await nr.waitFor("status", status($("cmd"), "connected"));
+  return start;
+}
+
+async function assertNoWarning(nr, $, start) {
+  await schemaChecksDone(nr, start, 1);
+  const settled = await logFence(nr, $("fence"));
+  assert.deepEqual(
+    nr
+      .history(start, settled)
+      .filter((r) => r.kind === "log" && OLD_SCHEMA_WARNING.test(r.data)),
+    [],
+  );
+}
+
+async function assertRescheduleWorks(nr, $) {
+  const dedup = { id: "k", reschedule: true };
+  await request(nr, $, "cmd", {
+    cmd: "add",
+    payload: "first",
+    jobopts: { jobId: "first", delay: 600000, deduplication: dedup },
+  });
+  await request(nr, $, "cmd", {
+    cmd: "add",
+    payload: "second",
+    jobopts: { jobId: "second", delay: 1200000, deduplication: dedup },
+  });
+  const job = await request(nr, $, "cmd", { cmd: "getJob", jobId: "first" });
+  assert.equal(job.payload.delay, 1200000, "reschedule moved the delayed job");
+}
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: turning Migrations on once brings an old schema up to date and the warning stops",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "pathmigrateon");
+    await buildSchemaAtVersion(store, 4);
+    const $ = scope("patha");
+    const warnedAt = nr.mark();
+    await deployOldCmd(nr, store, scope("patha-warn"), false);
+    await nr.waitFor("log", (l) => OLD_SCHEMA_WARNING.test(l), {
+      after: warnedAt,
+    });
+
+    await deployOldCmd(nr, store, $, true);
+    assert.deepEqual(await ledgerVersions(store), ALL_VERSIONS);
+    await assertRescheduleWorks(nr, $);
+
+    const start = await deployOldCmd(nr, store, scope("patha-off"), false);
+    await assertNoWarning(nr, scope("patha-off"), start);
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  'PostgreSQL backend: running runMigrations(client, "bullmq") outside Node-RED brings an old schema up to date and the warning stops',
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "pathrunmigrations");
+    await buildSchemaAtVersion(store, 4);
+    // The documented step, run as written: the script block of docs/CONNECTIONS.md, with the
+    // placeholders filled in and the TLS block left out (this server has no TLS), saved in a
+    // user directory where this package is installed (a link to it) and run with node.
+    const docs = fs.readFileSync(
+      path.join(__dirname, "..", "docs", "CONNECTIONS.md"),
+      "utf8",
+    );
+    const block = docs
+      .match(/run it there with `node`:\n\n {3}```js\n([\s\S]*?)\n {3}```/)[1]
+      .replace(/^ {3}/gm, "");
+    const script = block
+      .replace(/^ *\/\/ Keep this block[\s\S]*?^ *\},\n/m, "")
+      .replace("<Host>", "127.0.0.1")
+      .replace("5432, // <Port>", `${store.port},`)
+      .replace("<Database Name>", store.database)
+      .replace("<migrator user>", store.user)
+      .replace("<Schema>", DEFAULT_SCHEMA);
+    assert.ok(!/<[A-Za-z ]+>/.test(script.replace(/\/\/.*$/gm, "")), script);
+    const userDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-userdir-"));
+    try {
+      fs.mkdirSync(path.join(userDir, "node_modules", "@pauldeng"), {
+        recursive: true,
+      });
+      fs.symlinkSync(
+        path.join(__dirname, ".."),
+        path.join(
+          userDir,
+          "node_modules",
+          "@pauldeng",
+          "node-red-contrib-bullmq",
+        ),
+      );
+      fs.writeFileSync(path.join(userDir, "migrate.js"), script);
+      await execFileAsync(process.execPath, ["migrate.js"], {
+        cwd: userDir,
+        env: { ...childEnv(), PGPASSWORD: store.password },
+      });
+    } finally {
+      fs.rmSync(userDir, { recursive: true, force: true });
+    }
+    assert.deepEqual(await ledgerVersions(store), ALL_VERSIONS);
+
+    const $ = scope("pathb");
+    const start = await deployOldCmd(nr, store, $, false);
+    await assertRescheduleWorks(nr, $);
+    await assertNoWarning(nr, $, start);
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: a locked migration ledger does not hang the old-schema check or hold a session",
+  { skip: skipReason },
+  async ({ store: shared }) => {
+    const store = await freshStore(shared, "lockedledger");
+    await buildSchemaAtVersion(store, 4);
+    const { Pool } = require("pg");
+    const pool = new Pool({
+      host: "127.0.0.1",
+      port: store.port,
+      user: store.user,
+      password: store.password,
+      database: store.database,
+      max: 1,
+    });
+    // A maintenance session holds an exclusive lock on the ledger. With Pool Max 1, a read that
+    // waited forever would also block every other query on the pool.
+    await withClient(store, async (maintenance) => {
+      await maintenance.query("BEGIN");
+      await maintenance.query(
+        `LOCK TABLE "${DEFAULT_SCHEMA}".migration IN ACCESS EXCLUSIVE MODE`,
+      );
+      try {
+        // The server's lock_timeout ends the wait: no notice, no throw.
+        assert.equal(await oldSchemaNotice(pool, DEFAULT_SCHEMA), undefined);
+        // The session was released: the one-client pool serves the next query at once.
+        const { rows } = await pool.query("SELECT 1 AS ok");
+        assert.equal(rows[0].ok, 1);
+      } finally {
+        await maintenance.query("ROLLBACK");
+      }
+    });
+    // Lock gone: the same check now sees the old schema.
+    assert.match(
+      await oldSchemaNotice(pool, DEFAULT_SCHEMA),
+      /is at migration 0004_relay/,
+    );
+    await pool.end();
   },
 );

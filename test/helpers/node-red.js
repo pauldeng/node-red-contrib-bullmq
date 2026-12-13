@@ -233,7 +233,7 @@ async function startNodeRed({
         functionExternalModules: true,
         // Debug records carry whole replies (addBulk, Prometheus metrics): do not truncate them.
         debugMaxLength: 1_000_000,
-        logging: { console: { level: "info", metrics: false, audit: false } },
+        logging: { console: { level: "debug", metrics: false, audit: false } },
         // The console logger prints an error object's stack only when verbose: a stack a node
         // reports must reach the log lines that tests check.
         verbose: true,

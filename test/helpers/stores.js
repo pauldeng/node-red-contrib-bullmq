@@ -184,6 +184,30 @@ async function startRedisContainer(requestedPort, lifecycle) {
 
 // --- PostgreSQL -------------------------------------------------------------
 
+// A PostgreSQL schema built the way BullMQ's migrator builds it, but stopped after migration
+// `upTo`: the real SQL of migrations 1..upTo and their real ledger rows, so the functions are
+// those of that release too, not only the ledger. (Migrating fully and deleting ledger rows
+// would leave 0005 and 0006 in the functions, and the notice could not tell the lie from the
+// truth.) MIGRATIONS is not public API; test/schema-notice.test.js fails first if it moves.
+async function buildSchemaAt(client, schema, upTo) {
+  const { MIGRATIONS } = require("bullmq/dist/cjs/postgres/migrations");
+  await client.query("BEGIN");
+  await client.query(`CREATE SCHEMA "${schema}"`);
+  await client.query(`SET LOCAL search_path TO "${schema}"`);
+  await client.query(
+    `CREATE TABLE migration (version integer PRIMARY KEY, name text NOT NULL,
+       min_client_version integer NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`,
+  );
+  for (const m of MIGRATIONS.filter((m) => m.version <= upTo)) {
+    await client.query(m.load());
+    await client.query(
+      "INSERT INTO migration (version, name, min_client_version) VALUES ($1, $2, $3)",
+      [m.version, m.name, m.minClientVersion],
+    );
+  }
+  await client.query("COMMIT");
+}
+
 function postgresClient(postgres) {
   // Required lazily: pg is an optional peer dependency, and the Redis half of
   // a parameterized suite must not need it installed.
@@ -587,6 +611,7 @@ module.exports = {
   ADAPTERS,
   POSTGRES_ADAPTER,
   POSTGRES_IMAGE,
+  buildSchemaAt,
   REDIS_ADAPTER,
   dockerAvailable,
   postgresClient,

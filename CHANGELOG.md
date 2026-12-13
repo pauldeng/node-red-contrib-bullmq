@@ -9,6 +9,7 @@ All notable changes to this package are documented here.
 - On PostgreSQL, `getJobCounts` on a paused queue now counts a waiting job as `waiting`, like Redis. BullMQ 6.3.1 reported it as 0. This comes from the BullMQ upgrade.
 - Added the `getDelayedCount` command. It counts the delayed jobs and replies with a number in `msg.payload`. With `msg.timestamp` (epoch milliseconds or a `Date`), it counts only the delayed jobs due strictly before that time. The command rejects any other `msg.timestamp`. It is a new command, so no flow changes.
 - Added a debounce step with `deduplication.reschedule` to `examples/delayed_jobs.json`.
+- Added a warning for an old PostgreSQL schema. With **Migrations** off, each time a node's connection starts (deploy, redeploy, restart), a schema older than the migrations BullMQ ships is reported with `node.warn()` in the Debug sidebar and the Node-RED log. It names the schema, the latest applied and latest shipped migration, and how to migrate. The queue runs, and Catch nodes do not trigger. It does not repeat when the pool reconnects.
 - Added `getDelayedCount` steps, with and without `msg.timestamp`, to `examples/delayed_jobs.json`.
 
 ## 2.0.0 - 2026-08-26

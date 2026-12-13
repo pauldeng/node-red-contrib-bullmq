@@ -23,6 +23,16 @@ The PostgreSQL backend needs the optional peer dependency: `npm install pg` in t
 
 The database has no BullMQ schema and this node was told not to create one. Either enable **Migrations** on the queue config node so it initialises the schema, or run BullMQ's PostgreSQL migrations against the database yourself before deploying. The node stays usable and reports the error rather than hanging.
 
+## `PostgreSQL schema "bullmq" is at migration ... but this BullMQ ships up to ...`
+
+This is a warning, not an error. The schema was migrated by an older BullMQ, and **Migrations** is off, so nothing brings it up to date. The queue runs, but it lacks the fixes and features of the missing migrations. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and migration 0006 adds `deduplication.reschedule`. The full text is:
+
+```text
+PostgreSQL schema "bullmq" is at migration 0004_relay, but this BullMQ ships up to 0013_get_range_ascending. It is missing fixes and features: 0005_flow_parent_release (a bullmq flow parent can be released before all its children finish), 0006_dedup_reschedule (deduplication.reschedule does nothing), 0007_obliterate_dedup_lock_order, 0008_bulk_dedup_lock_order, 0009_obliterate_bounded_dedup_locks, 0010_obliterate_finalization_lock, 0011_obliterate_producer_lock, 0012_move_active_to_wait_lock_check, 0013_get_range_ascending. To migrate, turn Migrations on once in the queue configuration node, or run runMigrations(client, "bullmq") from the bullmq package, with a pg client of a user that can change the schema. See https://docs.bullmq.io/guide/postgresql#migrations
+```
+
+Do one of the two steps in the warning, then deploy again. See [CONNECTIONS.md](CONNECTIONS.md#migrations) for the steps.
+
 ## PostgreSQL Schema Version Mismatch
 
 The schema was created by a different BullMQ major version. Upgrade this package to a release using the required BullMQ major; PostgreSQL schema downgrades are not supported.

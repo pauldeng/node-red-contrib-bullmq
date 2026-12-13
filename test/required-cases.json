@@ -56,7 +56,9 @@
     "redis: queue, worker, events and flow owners each hold their own connections until the flow is removed",
     "postgres: queue, worker, events and flow owners each hold their own connections until the flow is removed",
     "redis UI: run in manual mode completes a job through bullmq job",
-    "postgres UI: run in manual mode completes a job through bullmq job"
+    "postgres UI: run in manual mode completes a job through bullmq job",
+    "redis: a default config node gives no old-schema warning",
+    "postgres: a default config node gives no old-schema warning"
   ],
   "full": [
     "redis: scheduler endDate stops the series",
@@ -89,6 +91,11 @@
     "redis only: a node deployed during an outage shows disconnected, a closed node stays silent, and the survivor recovers",
     "PostgreSQL backend: manual acknowledgement round-trips a job through the Node-RED nodes",
     "PostgreSQL backend: a redeploy performs no schema change",
+    "PostgreSQL backend: migrations off against a schema at 0004 warns, at each deploy, and the node still works",
+    "PostgreSQL backend: migrations off against an up-to-date schema gives no old-schema warning",
+    "PostgreSQL backend: a locked migration ledger does not hang the old-schema check or hold a session",
+    "PostgreSQL backend: turning Migrations on once brings an old schema up to date and the warning stops",
+    "PostgreSQL backend: running runMigrations(client, \"bullmq\") outside Node-RED brings an old schema up to date and the warning stops",
     "PostgreSQL backend: migrations off against a never-migrated database reports the actionable schema error and stays usable",
     "PostgreSQL backend: a custom schema is used end to end, and a blank schema still defaults to bullmq",
     "PostgreSQL backend: close lets a worker mid-job finish against a healthy database",
@@ -112,7 +119,9 @@
     "postgres UI: redeploy keeps the queue working",
     "redis UI: Export of the deployed flow contains the config node and omits the password",
     "postgres UI: Export of the deployed flow contains the config node and omits the password",
-    "postgres UI: migrations off on a fresh custom schema shows the failure status"
+    "postgres UI: migrations off on a fresh custom schema shows the failure status",
+    "postgres UI: migrations off on a schema at 0004 warns in the debug sidebar",
+    "postgres UI: turning Migrations on once migrates the schema from the editor"
   ],
   "deployments": [
     "single-noauth",

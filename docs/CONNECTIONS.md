@@ -32,6 +32,53 @@ BullMQ's tables live in a schema, `bullmq` by default. Separate schemas keep ind
 
 Turn it off where the database user is not permitted to change the schema, and apply BullMQ's migrations out of band. A queue pointed at a database whose schema is missing then reports that as an actionable error naming the schema, not a stack trace, and the node stays usable. BullMQ 6.7.14 accepts a schema that an older BullMQ release migrated, without an error. That schema lacks the newer SQL. Existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and `deduplication.reschedule` needs migration 0006 and does nothing without it. Each time you upgrade this package, apply BullMQ's new migrations before you deploy it.
 
+With **Migrations** off, each node that connects to an older schema writes one warning with `node.warn()`. It shows in the Debug sidebar with warning styling, and in the Node-RED log at warn level. It is not an error: the queue runs, and Catch nodes do not trigger. The warning names the schema, the latest applied migration and the latest migration that BullMQ ships. It lists each missing migration. For migration 0005 it says that a `bullmq flow` parent can be released before all its children finish. For migration 0006 it says that `deduplication.reschedule` does nothing. For the other missing migrations it gives the name. It ends with a link to the BullMQ guide: <https://docs.bullmq.io/guide/postgresql#migrations>. The node reads the version with one short read-only transaction on BullMQ's `migration` table, on one client of the pool BullMQ already opened for that node. The server stops the read after 2 seconds of waiting for a lock, or after 5 seconds in all, and the node then gives no warning. It changes nothing in the schema. If the `migration` table does not exist, BullMQ's own "not initialized" error applies and the node adds nothing. When the check ends, the node writes the debug-level log line `PostgreSQL schema check done for <schema>`.
+
+The check runs each time a node starts its PostgreSQL connection: at deploy, at redeploy, and at Node-RED restart. It does not run again when the connection drops and the pool reconnects, because BullMQ gives no event for that. A schema that you migrated while Node-RED ran stops the warning at the next deploy.
+
+Two ways to migrate, from an older schema:
+
+1. Turn **Migrations** on and deploy. Wait until the queue's nodes show **connected**, then turn **Migrations** off again and deploy. If you turn it off before **connected** shows, the migration can still be waiting for its lock, and the warning comes back. The migrator brings the schema to the latest version. This needs a database user that can change the schema, because the queue connects with the **Username** of the queue configuration node. If that user cannot change the schema, use step 2 with a migrator user.
+2. Apply the migrations yourself, with a database user that can change the schema. Use the same **Host**, **Port**, **Database Name** and **Schema** as the queue configuration node. If you use other values, the script migrates a different schema and the warning stays. Save this script in the Node-RED user directory (where this package and `pg` are installed) and run it there with `node`:
+
+   ```js
+   const fs = require("node:fs");
+   // Load the same bullmq and pg that this package uses, not another copy.
+   const pkg = require.resolve("@pauldeng/node-red-contrib-bullmq");
+   const { runMigrations } = require(
+     require.resolve("bullmq", { paths: [pkg] }),
+   );
+   const { Client } = require(require.resolve("pg", { paths: [pkg] }));
+
+   (async () => {
+     const client = new Client({
+       host: "<Host>",
+       port: 5432, // <Port>
+       database: "<Database Name>", // if blank in the node: PGDATABASE of the Node-RED process, else the queue's user name
+       user: "<migrator user>",
+       password: process.env.PGPASSWORD,
+       // Keep this block the same as the TLS fields of the queue configuration node.
+       // Leave it out if the queue does not use TLS.
+       ssl: {
+         rejectUnauthorized: true, // Verify TLS
+         ca: fs.readFileSync("<CA file>", "utf8"), // only if the node sets CA; leave out to use the built-in trusted CAs
+         servername: "<TLS Server Name>", // only if the node sets TLS Server Name
+         cert: fs.readFileSync("<client certificate file>", "utf8"), // mutual TLS only
+         key: fs.readFileSync("<client key file>", "utf8"), // mutual TLS only
+       },
+     });
+     await client.connect();
+     await runMigrations(client, "<Schema>"); // "bullmq" if Schema is blank
+     await client.end();
+   })();
+   ```
+
+   `runMigrations` needs one dedicated `pg` client, not a pool. See the BullMQ guide: <https://docs.bullmq.io/guide/postgresql#migrations>.
+
+   Both ways need the `CREATE` privilege on the database, even when the schema already exists, because BullMQ runs `CREATE SCHEMA IF NOT EXISTS` first. If the database authenticates by client certificate, use the migrator user's own certificate and key in the `ssl` block, not the queue's.
+
+   If the migrator user is not the user the queue connects with, and you grant `EXECUTE` on the schema's functions yourself (no `PUBLIC` default), grant it again to the queue's user after the script. Migrations replace some functions, and a new function does not keep the old grants. Without the grant, commands fail with `permission denied for function`.
+
 ### Pool sizing
 
 **Pool Max** is the maximum connections in _each_ pool, defaulting to 2. Blank means the default; `0` is rejected, because a pool that can never hand out a connection cannot run a queue.
