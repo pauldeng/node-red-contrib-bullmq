@@ -1050,30 +1050,44 @@ liveTest(
       assert.ok(text.includes("0005_flow_parent_release"), text);
       assert.ok(text.includes("0006_dedup_reschedule"), text);
       assert.match(text, /turn Migrations on once/i);
-      // Every missing migration is named, and the two with a known effect say what it is.
+      // Every missing migration is named in the list after the header, and the three with a
+      // known effect say what it is there.
+      const listAt = text.indexOf("missing fixes and features:");
+      assert.ok(listAt > 0, text);
+      const listEnd = text.indexOf(". To migrate,", listAt);
+      assert.ok(listEnd > listAt, text);
+      const list = text.slice(listAt, listEnd + 2);
       for (const missing of MIGRATIONS.filter((m) => m.version > 4)) {
-        assert.ok(text.includes(missing.name), `${missing.name}: ${text}`);
+        assert.ok(list.includes(missing.name), `${missing.name}: ${text}`);
       }
       assert.ok(
-        text.includes(
+        list.includes(
           "0005_flow_parent_release (a bullmq flow parent can be released before all its children finish)",
         ),
         text,
       );
       assert.ok(
-        text.includes(
+        list.includes(
           "0006_dedup_reschedule (deduplication.reschedule does nothing)",
         ),
         text,
       );
+      assert.ok(
+        list.includes(
+          "0013_get_range_ascending (getJobs can select incorrect jobs when you request a range of waiting or active jobs in ascending order)",
+        ),
+        text,
+      );
       // The other missing migrations are named only, with no effect in parentheses.
-      for (const missing of MIGRATIONS.filter((m) => m.version > 6)) {
+      for (const missing of MIGRATIONS.filter(
+        (m) => m.version > 6 && m.version !== 13,
+      )) {
         assert.ok(
-          text.includes(`${missing.name},`) ||
-            text.includes(`${missing.name}. `),
+          list.includes(`${missing.name},`) ||
+            list.includes(`${missing.name}. `),
           text,
         );
-        assert.ok(!text.includes(`${missing.name} (`), text);
+        assert.ok(!list.includes(`${missing.name} (`), text);
       }
       assert.match(text, /missing fixes and features/i);
       assert.ok(text.includes(`runMigrations(client, "${DEFAULT_SCHEMA}")`));
