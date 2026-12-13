@@ -99,7 +99,36 @@ Add a prioritized job with `msg.jobopts.priority`.
 - `getDeduplicationJobId`
 - `removeDeduplicationKey`
 
-Add deduplication options through `msg.jobopts.deduplication`.
+Add deduplication options through `msg.jobopts.deduplication`. While the deduplication id is active, a second `add` with the same `id` does not create a job. BullMQ emits a `deduplicated` event instead. After the id expires (`ttl`), a same-id `add` creates a job. With `replace: true`, BullMQ creates the new job, removes the delayed job, and emits `deduplicated`.
+
+| Option       | Meaning                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `id`         | The deduplication id. Required.                                                                                       |
+| `ttl`        | The time in milliseconds that the id blocks duplicates. Without `ttl`, the id blocks duplicates until the job ends.   |
+| `extend`     | When `true`, each duplicate add restarts the `ttl` time.                                                              |
+| `replace`    | When `true`, the new job replaces the existing job. This works only while the existing job is delayed.                |
+| `reschedule` | When `true`, a duplicate add gives the existing job the delay of the new add. The existing job keeps its id and data. |
+
+`reschedule` acts only while the existing job is delayed. `replace: true` overrides `reschedule`.
+
+Rules for deduplication:
+
+- On Redis, BullMQ checks an existing `jobId` before it checks `deduplication.id`. A fixed `jobId` on every add gives a `duplicated` event and keeps the original run time, even with `reschedule: true`. Do not set a fixed `jobId` when you use deduplication.
+- `extend`, `replace` and `keepLastIfActive` change when the id expires and whether BullMQ emits `deduplicated`. The result depends on the job state (delayed, waiting, active or paused) and on the backend. Do not use the `deduplicated` event or the `ttl` as proof that BullMQ kept or dropped a job. A follow-up job that `keepLastIfActive` saves becomes a job only after the active job ends. Until then, no command shows it. For the details, see the [BullMQ deduplication guide](https://docs.bullmq.io/guide/jobs/deduplication).
+- On PostgreSQL, `reschedule` needs BullMQ migration 0006. With **Migrations** off, apply the BullMQ 6.7.14 migrations before you use `reschedule`. BullMQ accepts an older schema without an error. On an older schema, the second add returns the first job id, but the run time does not move.
+
+Debounce example. Each new add with the same id moves the delayed job to a new run time:
+
+```js
+msg.cmd = "add";
+msg.jobName = "report";
+msg.payload = { customerId: "customer-42" };
+msg.jobopts = {
+  delay: 5000,
+  deduplication: { id: "customer-42-report", reschedule: true },
+};
+return msg;
+```
 
 ## Job Schedulers
 

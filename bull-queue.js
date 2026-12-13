@@ -126,7 +126,7 @@ async function forceDisconnect(resource) {
     disconnectClient(resource);
     return;
   }
-  // BullMQ 6.3.1's public disconnect() can await the same never-ready promise
+  // BullMQ 6.7.14's public disconnect() can await the same never-ready promise
   // as close(), which would spend a second shutdown budget after the first one
   // already expired. The exact BullMQ pin makes this one backend escape hatch
   // deliberate and testable until upstream disconnect becomes bounded.
@@ -142,20 +142,23 @@ async function forceDisconnect(resource) {
       backend.blockingConnection && backend.blockingConnection._client,
     );
   }
-  // Measured on installed BullMQ 6.3.1: a Worker's close() never reaches this
-  // point on its own here, because its very first cleanup step awaits the
-  // same stuck connection above. That means the lock-renewal timer it starts
-  // on construction (independent of connection state) is never cancelled by
-  // Worker's own close() -- stop it here directly so it cannot outlive the
-  // resource and keep the process alive.
+  // Measured on installed BullMQ 6.7.14, for a worker that processed a job
+  // and then lost Redis: Worker.close() stops at its very first cleanup step,
+  // which awaits the 'end' event of a client that is still reconnecting. It
+  // never reaches its own lockManager.close() (step 2), so the self-re-arming
+  // lock-renewal timer is never cancelled -- stop it here directly so it cannot
+  // outlive the resource and keep the process alive. This holds on a cold
+  // start too: Worker autorun calls run() from the constructor, which starts
+  // the timer before any connection succeeds. Without this line the timer
+  // stayed active after close() gave up (cold start, blocking state and
+  // lock-renewal state alike).
   if (resource.lockManager && typeof resource.lockManager.close === "function") {
     await resource.lockManager.close();
   }
   // Same reasoning for the stalled-job checker: Worker.close() only stops it
   // after the cleanup step that hung above, and each check reschedules its own
-  // timer. This one is only live if the worker processed at least once before
-  // Redis went away -- the common production case, unlike a connection that was
-  // never reachable at all.
+  // timer. A cold-start worker has none yet (it starts after the first check);
+  // a worker that processed jobs has one.
   if (typeof resource.stalledCheckStopper === "function") {
     resource.stalledCheckStopper();
   }

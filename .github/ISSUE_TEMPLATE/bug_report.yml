@@ -42,7 +42,7 @@ body:
     id: bullmq-version
     attributes:
       label: BullMQ version
-      placeholder: "6.3.1"
+      placeholder: "6.7.14"
     validations:
       required: true
 

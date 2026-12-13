@@ -74,6 +74,8 @@ Delayed jobs on the `delaycasts` queue, and a step job on the `delaysteps` queue
 - `delay: promoteJob (run now)` makes the job run at once. The `delay: worker` node sends it to the debug node.
 - `delay: add a second delayed job` adds the job `delayed-report-2`, so the next node has a job to promote.
 - `delay: promoteJobs (run all now)` promotes every delayed job, and the worker runs them at once.
+- `debounce: add job (5 minute delay)` adds the job `debounce-report` with `deduplication: { id, reschedule: true }` and a delay of five minutes.
+- `debounce: add again (10 minute delay)` sends the same add with a delay of ten minutes. BullMQ does not create a second job. The first job keeps its id and data, and its delay changes to ten minutes. Each new add moves the run time again, so the job runs only after the adds stop. `reschedule` works only while the job is delayed, and `replace: true` overrides it.
 - `step: add order job` adds a job with `msg.jobData.step` set to `first`. The `step: manual worker` node runs in manual mode. It records `step: second` with `updateData`, and then delays the job with `moveToDelayed` and `msg.delay`. BullMQ delivers the job again one second later. The second delivery completes the job. This is the process-step pattern in `docs/NODE_GUIDE.md`.
 
 A job id must be new. BullMQ ignores an `add` whose job id still exists, so wait until the completed job is gone before you add `delayed-report` again. The two delay add nodes set `removeOnComplete`, so a finished job leaves the queue. The step add node builds a new job id from the time, so you can click it again.

@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "BullMQ delayed jobs",
     "disabled": false,
-    "info": "Delayed jobs: add with a delay, read, move, promote, and a step job that delays itself."
+    "info": "Delayed jobs: add with a delay, read, move, promote, debounce with deduplication.reschedule, and a step job that delays itself."
   },
   {
     "id": "queue-delayed-jobs",
@@ -104,7 +104,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: add job with delay",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -136,7 +140,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: getJobState",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -168,7 +176,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: getDelayed",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -200,7 +212,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: changeDelay to 5 minutes",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -232,7 +248,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: promoteJob (run now)",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -264,7 +284,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: promoteJobs (run all now)",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -306,7 +330,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "step: add order job",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -413,7 +441,11 @@
     "type": "inject",
     "z": "flow-delayed-jobs",
     "name": "delay: add a second delayed job",
-    "props": [{ "p": "payload" }],
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
     "repeat": "",
     "crontab": "",
     "once": false,
@@ -438,6 +470,63 @@
     "libs": [],
     "x": 470,
     "y": 470,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-debounce-add",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "debounce: add job (5 minute delay)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "300000",
+    "payloadType": "num",
+    "x": 190,
+    "y": 900,
+    "wires": [["fn-debounce-add"]]
+  },
+  {
+    "id": "inject-debounce-again",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "debounce: add again (10 minute delay)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "600000",
+    "payloadType": "num",
+    "x": 190,
+    "y": 960,
+    "wires": [["fn-debounce-add"]]
+  },
+  {
+    "id": "fn-debounce-add",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "debounce add with reschedule",
+    "func": "msg.cmd = \"add\";\nmsg.jobName = \"debounce-report\";\nmsg.jobData = { customerId: \"customer-42\" };\nmsg.jobopts = {\n  delay: msg.payload,\n  deduplication: { id: \"customer-42-report\", reschedule: true },\n};\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 930,
     "wires": [["cmd-delayed-jobs"]]
   }
 ]

@@ -68,4 +68,8 @@ Use `pattern`, not `cron`, and `tz`, not `utc`.
 - Flow children without an explicit `opts.jobId` receive UUIDs rather than incremental numeric ids.
 - The default event filter includes `retries-exhausted`.
 
+## PostgreSQL Schema (3.0.0)
+
+Package 3.0.0 uses BullMQ 6.7.14. With **Migrations** on, the first connection updates the schema. With **Migrations** off, apply all BullMQ 6.7.14 migrations as part of the upgrade, before you deploy package 3.0.0. BullMQ accepts the older schema without an error, but existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and migration 0006 adds `deduplication.reschedule`. See [docs/CONNECTIONS.md](CONNECTIONS.md).
+
 After updating flows, run them against a non-production Redis deployment before upgrading production.

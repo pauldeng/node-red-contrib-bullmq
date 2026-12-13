@@ -28,7 +28,7 @@
     "validate": "npx --yes node-red-dev validate"
   },
   "dependencies": {
-    "bullmq": "6.3.1",
+    "bullmq": "6.7.14",
     "ioredis": "5.11.1"
   },
   "peerDependencies": {

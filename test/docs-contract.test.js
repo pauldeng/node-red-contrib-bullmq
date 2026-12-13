@@ -41,7 +41,7 @@ test("agent instructions keep global rules and the Claude import discoverable", 
 test("README documents BullMQ migration, supported deployments, and unsupported features", () => {
   const readme = read("README.md");
   for (const text of [
-    "BullMQ 6.3.1",
+    "BullMQ 6.7.14",
     "Node-RED 5",
     "Node.js 24",
     "@pauldeng/node-red-contrib-bullmq",
@@ -230,6 +230,58 @@ test("every supported msg.repeat field has one example in the help, the command 
   );
 });
 
+test("the deduplication options and the debounce example are documented", () => {
+  const help = read("bull-queue.html").match(
+    /<script type="text\/html" data-help-name="bullmq cmd">([\s\S]*?)<\/script>/,
+  )[1];
+  const commands = read("docs/COMMANDS.md");
+  const guide = read("docs/NODE_GUIDE.md");
+  const options = ["ttl", "extend", "replace", "reschedule"];
+  for (const option of options) {
+    assert.ok(help.includes(`<code>${option}</code>`), `help names ${option}`);
+    assert.ok(
+      commands.includes(`| \`${option}\``),
+      `COMMANDS.md names ${option}`,
+    );
+    assert.ok(guide.includes(`\`${option}\``), `NODE_GUIDE.md names ${option}`);
+  }
+  assert.match(
+    help,
+    /<code>reschedule<\/code>:[^<]*(?:<code>[^<]*<\/code>[^<]*)*works only while the existing job is delayed[\s\S]*?<code>replace: true<\/code> overrides <code>reschedule<\/code>/,
+  );
+  for (const [name, text] of [
+    ["COMMANDS.md", commands],
+    ["NODE_GUIDE.md", guide],
+  ]) {
+    assert.match(
+      text,
+      /`reschedule` acts only while the existing job is delayed/,
+      name,
+    );
+    assert.match(text, /`replace: true` overrides (it|`reschedule`)/, name);
+  }
+  assert.ok(
+    help.includes(
+      'deduplication: { id: "customer-42-report", reschedule: true }',
+    ),
+  );
+  assert.ok(
+    commands.includes(
+      'deduplication: { id: "customer-42-report", reschedule: true }',
+    ),
+  );
+  const example = JSON.parse(read("examples/delayed_jobs.json"));
+  const code = example
+    .filter((node) => node.type === "function")
+    .map((node) => node.func)
+    .join("\n");
+  assert.ok(code.includes("reschedule: true"), "the example debounces");
+  assert.match(
+    read("examples/README.md"),
+    /deduplication: \{ id, reschedule: true \}/,
+  );
+});
+
 test("the delayed job and scheduler lifecycle examples are documented and complete", () => {
   const readme = read("examples/README.md");
   const cases = {
@@ -243,6 +295,7 @@ test("the delayed job and scheduler lifecycle examples are documented and comple
         '"promoteJob"',
         '"promoteJobs"',
         "updateData",
+        "reschedule: true",
       ],
       types: ["bullmq cmd", "bullmq run", "bullmq job", "debug", "inject"],
     },
@@ -574,7 +627,7 @@ test("maintained docs match current BullMQ runtime contracts", () => {
   assert.match(release, /Code scanning.*default setup/i);
 
   for (const text of [
-    "BullMQ 6.3.1",
+    "BullMQ 6.7.14",
     "ioredis 5.11.1",
     "resource",
     "URL credentials",

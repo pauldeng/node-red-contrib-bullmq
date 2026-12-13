@@ -13,6 +13,8 @@
     "postgres: bullmq cmd manages delayed jobs, priorities, and global rate limits",
     "redis: bullmq events reports deduplicated jobs from bullmq cmd",
     "postgres: bullmq events reports deduplicated jobs from bullmq cmd",
+    "redis: deduplication reschedule moves the delayed job, a plain duplicate leaves it and replace wins",
+    "postgres: deduplication reschedule moves the delayed job, a plain duplicate leaves it and replace wins",
     "redis: bullmq flow adds parent and child jobs through FlowProducer",
     "postgres: bullmq flow adds parent and child jobs through FlowProducer",
     "redis: bullmq job cancelJob aborts each live retry attempt",

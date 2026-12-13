@@ -30,7 +30,7 @@ BullMQ's tables live in a schema, `bullmq` by default. Separate schemas keep ind
 
 **Migrations** on (the default) runs BullMQ's migrator when the connection is first established, which issues `CREATE SCHEMA IF NOT EXISTS` and brings the schema to the version this BullMQ release expects. It is safe with several queues, workers, and event listeners starting at once: the migrator takes a PostgreSQL advisory lock, so concurrent starts converge on one migration rather than racing.
 
-Turn it off where the database user is not permitted to change the schema, and apply BullMQ's migrations out of band. A queue pointed at a database whose schema is missing or outdated then reports that as an actionable error naming the schema, not a stack trace, and the node stays usable.
+Turn it off where the database user is not permitted to change the schema, and apply BullMQ's migrations out of band. A queue pointed at a database whose schema is missing then reports that as an actionable error naming the schema, not a stack trace, and the node stays usable. BullMQ 6.7.14 accepts a schema that an older BullMQ release migrated, without an error. That schema lacks the newer SQL. Existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and `deduplication.reschedule` needs migration 0006 and does nothing without it. Each time you upgrade this package, apply BullMQ's new migrations before you deploy it.
 
 ### Pool sizing
 
@@ -51,7 +51,7 @@ The shared TLS fields apply: enabling **TLS** builds the `ssl` object node-postg
 - No Cluster and no Sentinel. Those are Redis topologies; **Deployment** is hidden for PostgreSQL, and high availability is the database's own concern.
 - No key prefix. `prefix` is a Redis key-namespacing concept and is not sent, so the hash-tag rules below do not apply.
 - No raw client access, which is why shutdown differs — see the PostgreSQL step in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown).
-- Three operations in BullMQ 6.3.1's PostgreSQL adapter throw `operation '...' is not implemented yet`: `trimEvents`, `removeDeprecatedPriorityKey`, and `paginate` for anything other than a flow's `:dependencies` and `:processed` keys. None is on a path these nodes use today.
+- Three operations in BullMQ 6.7.14's PostgreSQL adapter throw `operation '...' is not implemented yet`: `trimEvents`, `removeDeprecatedPriorityKey`, and `paginate` for anything other than a flow's `:dependencies` and `:processed` keys. None is on a path these nodes use today.
 - Event rows are never trimmed. The adapter's `publishEvent` ignores the `maxEvents` argument, so the events table grows for as long as the queue is used. Prune it out of band if a flow leans on `bullmq events`.
 - BullMQ's own PostgreSQL documentation reports lower job-processing throughput than Redis, with `addBulk` close to parity. Treat Redis as the faster backend for high job rates and PostgreSQL as the one that removes a second datastore from the deployment.
 

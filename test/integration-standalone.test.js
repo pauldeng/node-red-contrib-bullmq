@@ -576,6 +576,115 @@ for (const adapter of ADAPTERS) {
     },
   );
 
+  // BullMQ 6.6.0 added deduplication.reschedule: a duplicate add moves the run time of the
+  // existing delayed job and keeps its id and data.
+  liveTest(
+    adapter,
+    "deduplication reschedule moves the delayed job, a plain duplicate leaves it and replace wins",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("dedupe-reschedule");
+      const queueName = "dedupe-reschedule";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          flow(
+            queueNode(adapter, store, $("queue"), queueName),
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          ),
+        );
+        const cmd = (fields) => request(nr, $, "cmd", fields);
+        const FIRST_DELAY = 600000;
+        const SECOND_DELAY = 1200000;
+        const add = (id, payload, deduplication, delay) =>
+          cmd({
+            cmd: "add",
+            payload,
+            jobopts: { jobId: id, delay, deduplication },
+          });
+        // A cutoff between the two due times: getDelayedCount(cutoff) counts the delayed jobs due
+        // strictly before it, so it reads the real eligibility time (the delayed-set score on
+        // Redis), not only the delay saved on the job.
+        const cutoff = Date.now() + (FIRST_DELAY + SECOND_DELAY) / 2;
+        // The delayed jobs must be exactly `ids`; returns the one named `jobId`.
+        const stored = async (jobId, ids = [jobId]) => {
+          const jobs = await delayedJobs(producer);
+          assert.deepEqual(jobs.map((job) => job.id).sort(), ids.sort());
+          return jobs.find((job) => job.id === jobId);
+        };
+
+        // Control: a second add without reschedule leaves the first job as it was.
+        await add("ctrl-first", "first", { id: "ctrl-key" }, FIRST_DELAY);
+        const before = await stored("ctrl-first");
+        assert.equal(before.delay, FIRST_DELAY);
+        await add("ctrl-second", "second", { id: "ctrl-key" }, SECOND_DELAY);
+        assert.deepEqual(await stored("ctrl-first"), before);
+        assert.equal(await producer.getDelayedCount(cutoff), 1);
+        assert.equal(
+          (
+            await cmd({
+              cmd: "getDeduplicationJobId",
+              deduplicationId: "ctrl-key",
+            })
+          ).payload,
+          "ctrl-first",
+        );
+        await cmd({
+          cmd: "removeDeduplicationKey",
+          deduplicationId: "ctrl-key",
+        });
+
+        // reschedule: one job, the first id and data, the run time of the second add.
+        await add("resched-first", "first", { id: "resched-key" }, FIRST_DELAY);
+        const both = ["ctrl-first", "resched-first"];
+        const first = await stored("resched-first", both);
+        assert.equal(first.delay, FIRST_DELAY);
+        assert.equal(await producer.getDelayedCount(cutoff), 2);
+        await add(
+          "resched-second",
+          "second",
+          { id: "resched-key", reschedule: true },
+          SECOND_DELAY,
+        );
+        const after = await stored("resched-first", both);
+        assert.deepEqual(after.data, { payload: "first" });
+        assert.equal(after.name, first.name);
+        assert.equal(after.delay, SECOND_DELAY);
+        // Only the control job is still due before the cutoff.
+        assert.equal(await producer.getDelayedCount(cutoff), 1);
+        assert.equal(
+          await producer.getJobCountByTypes("delayed", "waiting"),
+          2,
+        );
+        assert.equal(
+          (
+            await cmd({
+              cmd: "getDeduplicationJobId",
+              deduplicationId: "resched-key",
+            })
+          ).payload,
+          "resched-first",
+        );
+
+        // replace: true wins over reschedule: the second job replaces the first.
+        await add("rep-first", "first", { id: "rep-key" }, FIRST_DELAY);
+        await add(
+          "rep-second",
+          "second",
+          { id: "rep-key", reschedule: true, replace: true },
+          SECOND_DELAY,
+        );
+        const replaced = await stored("rep-second", [
+          "ctrl-first",
+          "resched-first",
+          "rep-second",
+        ]);
+        assert.deepEqual(replaced.data, { payload: "second" });
+        assert.equal(replaced.delay, SECOND_DELAY);
+        assert.equal(await producer.getDelayedCount(cutoff), 1);
+      });
+    },
+  );
+
   liveTest(
     adapter,
     "bullmq flow adds parent and child jobs through FlowProducer",
@@ -4233,6 +4342,24 @@ for (const adapter of ADAPTERS) {
           assert.equal(ranAll.data.msg.payload, "report");
           assert.equal(ranAll.data.msg.job.id, "delayed-report-2");
           assert.deepEqual(await delayedJobs(producer), []);
+
+          // Debounce: the second add has the same deduplication id and reschedule, so the
+          // delayed job keeps its id and data and takes the delay of the second add.
+          const debounce = async () => {
+            const jobs = await delayedJobs(producer);
+            assert.equal(jobs.length, 1);
+            return jobs[0];
+          };
+          const debounced = await fire("inject-debounce-add");
+          const firstDebounce = await debounce();
+          assert.equal(firstDebounce.id, debounced.payload.id);
+          assert.equal(firstDebounce.name, "debounce-report");
+          assert.equal(firstDebounce.delay, 300000);
+          await fire("inject-debounce-again");
+          const secondDebounce = await debounce();
+          assert.equal(secondDebounce.id, firstDebounce.id);
+          assert.deepEqual(secondDebounce.data, { customerId: "customer-42" });
+          assert.equal(secondDebounce.delay, 600000);
 
           // The step job: delivered twice, the second time at the recorded step.
           const from = nr.mark();

@@ -2,6 +2,13 @@
 
 All notable changes to this package are documented here.
 
+## 3.0.0 - 2026-12-13
+
+- Upgraded to BullMQ 6.7.14 (from 6.3.1), pinned exactly. The shutdown workarounds for an unreachable Redis were re-checked against the 6.7.14 source and still apply.
+- Documented the deduplication job options `ttl`, `extend`, `replace` and `reschedule` (BullMQ 6.6.0), with a debounce example, in the `bullmq cmd` help, `docs/COMMANDS.md` and `docs/NODE_GUIDE.md`. `reschedule` acts only while the existing job is delayed, and `replace: true` overrides it.
+- On PostgreSQL, `getJobCounts` on a paused queue now counts a waiting job as `waiting`, like Redis. BullMQ 6.3.1 reported it as 0. This comes from the BullMQ upgrade.
+- Added a debounce step with `deduplication.reschedule` to `examples/delayed_jobs.json`.
+
 ## 2.0.0 - 2026-08-26
 
 - Upgraded to BullMQ 6.3.1 (from 5.80.9); ioredis stays pinned at 5.11.1. Persisted BullMQ v5 repeatable-job data is not migrated to v6 -- remove it before upgrading. See docs/MIGRATION.md.

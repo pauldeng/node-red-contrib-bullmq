@@ -8,7 +8,7 @@
 
 Node-RED nodes for BullMQ job queues, backed by Redis or PostgreSQL.
 
-This package targets BullMQ 6.3.1 and Node-RED 5. Version 2 is a breaking release: it uses BullMQ v6 node names, commands, and Job Scheduler inputs only.
+This package targets BullMQ 6.7.14 and Node-RED 5. Version 2 is a breaking release: it uses BullMQ v6 node names, commands, and Job Scheduler inputs only.
 
 ## Installation
 
@@ -25,7 +25,7 @@ Repository: <https://github.com/pauldeng/node-red-contrib-bullmq>
 
 - Node-RED 5.x
 - Node.js 24+
-- BullMQ 6.3.1
+- BullMQ 6.7.14
 - One backend per queue config: Redis, or PostgreSQL 13+ (14+ recommended) with the optional peer dependency `pg` installed
 
 For the Redis backend:

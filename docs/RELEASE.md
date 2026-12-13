@@ -13,7 +13,7 @@ used here only for the one-time first publish.)
 
 1. Confirm `package.json` has the intended `version` and the name `@pauldeng/node-red-contrib-bullmq`.
 2. Confirm the GitHub repository is `https://github.com/pauldeng/node-red-contrib-bullmq`.
-3. Confirm BullMQ is pinned to exactly `6.3.1`.
+3. Confirm BullMQ is pinned to exactly `6.7.14`.
 4. Confirm no examples, docs, fixtures, or logs contain Redis, Sentinel, MemoryDB, or PostgreSQL secrets. A shipped example flow carries no password, CA, or client key at all.
 5. Confirm `pg` is declared only as an optional peer dependency, never a dependency: it must stay uninstalled for Redis-only users.
 6. Update `CHANGELOG.md` for the new version.

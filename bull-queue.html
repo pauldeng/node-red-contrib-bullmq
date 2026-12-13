@@ -346,7 +346,7 @@
     <li><b>Database Name</b>: PostgreSQL database that holds the BullMQ schema. Distinct from the Redis <b>Database</b> number above, which is an index rather than a name. Left blank, node-postgres falls back to the <code>PGDATABASE</code> environment variable and then to the operating-system user name, as it does for a blank <b>Username</b> with <code>PGUSER</code>.</li>
     <li><b>Schema</b>: PostgreSQL schema for BullMQ's tables. Defaults to <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
     <li><b>Pool Max</b>: Maximum PostgreSQL connections in each pool. Blank uses the default of <code>2</code>; <code>0</code> is rejected, since a pool that can never hand out a connection cannot run a queue. BullMQ builds one pool per queue, worker, event listener, and flow producer; workers and event listeners also hold one extra <code>LISTEN</code> connection each. A config node feeding all four therefore costs up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default and raise it only when observed pool waits justify the extra server connections; worker <b>Concurrency</b> does not require a one-to-one pool size.</li>
-    <li><b>Migrations</b>: Creates and updates BullMQ's PostgreSQL schema when connecting. On by default. Turn it off where the database user is not allowed to change the schema, and apply BullMQ's migrations separately -- a queue pointed at a database whose schema is missing or outdated reports that as an error rather than running.</li>
+    <li><b>Migrations</b>: Creates and updates BullMQ's PostgreSQL schema when connecting. On by default. Turn it off where the database user is not allowed to change the schema, and apply BullMQ's migrations separately. A missing schema is reported as an error. An older schema is not reported: the queue runs, but features from newer migrations do not work. For example, <code>deduplication.reschedule</code> needs migration 0006.</li>
     <li><b>Username</b>: Redis ACL username, or the PostgreSQL user. Leave empty to use the client's backend default; this is also correct for Redis servers that only use a password.</li>
     <li><b>Password</b>: Password for data connections, for either backend. Stored as a Node-RED credential.</li>
     <li><b>Sentinel User</b>: Redis ACL username for Sentinel discovery connections when Sentinels require separate credentials.</li>
@@ -396,10 +396,25 @@
   <h3>Input message</h3>
   <ul>
     <li><code>msg.cmd</code>: Command name. Defaults to <code>add</code>. Common commands include <code>add</code>, <code>addBulk</code>, <code>getJob</code>, <code>getJobs</code>, <code>removeJob</code>, <code>retryJob</code>, <code>getDelayed</code>, <code>promoteJob</code>, <code>getPrioritized</code>, <code>changePriority</code>, <code>setGlobalRateLimit</code>, <code>removeGlobalRateLimit</code>, <code>upsertJobScheduler</code>, <code>removeJobScheduler</code>, <code>isPaused</code>, <code>isMaxed</code>, and <code>getVersion</code>.</li>
-    <li><code>msg.payload</code>: Job data for <code>add</code> when <code>msg.jobData</code> is not set. For some commands it carries command parameters, such as <code>{ "max": 2, "duration": 1000 }</code> for <code>setGlobalRateLimit</code>. <code>isPaused</code> and <code>isMaxed</code> return a boolean; <code>getVersion</code> returns BullMQ's queue metadata version string (for example <code>bullmq:6.3.1</code>), not the Redis server version.</li>
+    <li><code>msg.payload</code>: Job data for <code>add</code> when <code>msg.jobData</code> is not set. For some commands it carries command parameters, such as <code>{ "max": 2, "duration": 1000 }</code> for <code>setGlobalRateLimit</code>. <code>isPaused</code> and <code>isMaxed</code> return a boolean; <code>getVersion</code> returns BullMQ's queue metadata version string (for example <code>bullmq:6.7.14</code>), not the Redis server version.</li>
     <li><code>msg.jobName</code>: BullMQ job name for <code>add</code>. Defaults to <code>default</code>.</li>
     <li><code>msg.jobData</code>: Full job data object for <code>add</code>. When set, it takes precedence over <code>msg.payload</code>.</li>
     <li><code>msg.jobopts</code>: BullMQ job options for <code>add</code>, including <code>delay</code>, <code>priority</code>, <code>deduplication</code>, <code>attempts</code>, <code>backoff</code>, and <code>removeOnComplete</code>. Repeat options are rejected; use <code>upsertJobScheduler</code>.</li>
+    <li><code>msg.jobopts.deduplication</code>: Deduplication options. While the deduplication id is active, a second <code>add</code> with the same <code>id</code> does not create a job. BullMQ emits a <code>deduplicated</code> event instead. After the id expires (<code>ttl</code>), a same-id <code>add</code> creates a job. With <code>replace: true</code>, BullMQ creates the new job, removes the delayed job, and emits <code>deduplicated</code>. The options are:
+      <ul>
+        <li><code>id</code>: The deduplication id. Required.</li>
+        <li><code>ttl</code>: The time in milliseconds that the id blocks duplicates. Without <code>ttl</code>, the id blocks duplicates until the job completes or fails.</li>
+        <li><code>extend</code>: When <code>true</code>, each duplicate add restarts the <code>ttl</code> time.</li>
+        <li><code>replace</code>: When <code>true</code>, the new job replaces the existing job. This works only while the existing job is delayed.</li>
+        <li><code>reschedule</code>: When <code>true</code>, a duplicate add gives the existing job the delay of the new add. This works only while the existing job is delayed. The existing job keeps its id and its data. <code>replace: true</code> overrides <code>reschedule</code>.</li>
+      </ul>
+      <p>Rules for deduplication:</p>
+      <ul>
+        <li>On Redis, BullMQ checks an existing <code>jobId</code> before it checks the deduplication <code>id</code>. A fixed <code>jobId</code> on every add gives a <code>duplicated</code> event and keeps the original run time, even with <code>reschedule: true</code>. Do not set a fixed <code>jobId</code> when you use deduplication.</li>
+        <li><code>extend</code>, <code>replace</code> and <code>keepLastIfActive</code> change when the id expires and whether BullMQ emits <code>deduplicated</code>. The result depends on the job state (delayed, waiting, active or paused) and on the backend. Do not use the <code>deduplicated</code> event or the <code>ttl</code> as proof that BullMQ kept or dropped a job. A follow-up job that <code>keepLastIfActive</code> saves becomes a job only after the active job ends. For the details, see the <a href="https://docs.bullmq.io/guide/jobs/deduplication">BullMQ deduplication guide</a>.</li>
+        <li>On PostgreSQL, <code>reschedule</code> needs BullMQ migration 0006. With Migrations off, apply the BullMQ 6.7.14 migrations before you use <code>reschedule</code>. On an older schema, the run time does not move.</li>
+      </ul>
+    </li>
   </ul>
 
   <h3>Examples</h3>
@@ -427,6 +442,15 @@ msg.jobName = "report";
 msg.payload = { customerId: "customer-42" };
 msg.jobopts = {
   deduplication: { id: "customer-42-report" }
+};
+return msg;</pre>
+  <p>Debounce a job. Each new add with the same deduplication id moves the delayed job to a new run time. The job keeps its first id and data:</p>
+  <pre>msg.cmd = "add";
+msg.jobName = "report";
+msg.payload = { customerId: "customer-42" };
+msg.jobopts = {
+  delay: 5000,
+  deduplication: { id: "customer-42-report", reschedule: true }
 };
 return msg;</pre>
   <p>Set a global rate limit of two jobs per second:</p>

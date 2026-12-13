@@ -34,6 +34,7 @@ Input:
 - `msg.jobData`: full BullMQ job data when supplied.
 - `msg.jobName`: BullMQ job name. Defaults to `default`.
 - `msg.jobopts`: BullMQ job options.
+- `msg.jobopts.deduplication`: deduplication options `id`, `ttl`, `extend`, `replace` and `reschedule`. `reschedule` acts only while the existing job is delayed, and `replace: true` overrides it. See [docs/COMMANDS.md](COMMANDS.md#deduplication) for the options and a debounce example.
 
 `add` and `addBulk` reject repeat options. Use the native Job Scheduler commands and fields documented in [docs/COMMANDS.md](COMMANDS.md).
 
