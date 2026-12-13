@@ -430,7 +430,7 @@ test("Redis ignores an invalid hidden PostgreSQL pool size", async ({
   expect(state.valid).not.toBe(false);
 });
 
-test("a config saved without a backend property reopens as Redis with migrations on", async ({
+test("a config saved without a backend property reopens as Redis with migrations and TLS verification on", async ({
   page,
 }) => {
   await openEditor(page);
@@ -457,6 +457,7 @@ test("a config saved without a backend property reopens as Redis with migrations
     const node = RED.nodes.node(id);
     delete node.backend;
     delete node.migrate;
+    delete node.tlsRejectUnauthorized;
     return id;
   });
   expect(configId).toBeTruthy();
@@ -476,6 +477,11 @@ test("a config saved without a backend property reopens as Redis with migrations
   // The runtime treats a missing migrate as enabled; the box must agree, or
   // simply reopening and saving a legacy flow would silently turn it off.
   await expect(page.locator("#node-config-input-migrate")).toBeChecked();
+  // The same for TLS verification: the runtime verifies when the property is
+  // missing, so the box must not save it off.
+  await expect(
+    page.locator("#node-config-input-tlsRejectUnauthorized"),
+  ).toBeChecked();
 
   // Saving is where a wrong default would become permanent, so persist it and
   // read the node back.
@@ -484,8 +490,148 @@ test("a config saved without a backend property reopens as Redis with migrations
 
   const saved = await page.evaluate((id) => {
     const node = RED.nodes.node(id);
-    return { backend: node.backend, migrate: node.migrate };
+    return {
+      backend: node.backend,
+      migrate: node.migrate,
+      tlsRejectUnauthorized: node.tlsRejectUnauthorized,
+    };
   }, configId);
   expect(saved.backend).toBe("redis");
   expect(saved.migrate).toBe(true);
+  expect(saved.tlsRejectUnauthorized).toBe(true);
+});
+
+test("Verify TLS is on for a new config and can be turned off, and the choice persists", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await page.evaluate(() => {
+    RED.editor.editConfig("", "bullmq-queue-server", "_ADD_");
+  });
+  await expect(page.locator("#node-config-input-name")).toBeVisible();
+  await page.locator("#node-config-input-name").fill("unverified-queue");
+  await page.locator("#node-config-input-tls").check();
+  const verify = page.locator("#node-config-input-tlsRejectUnauthorized");
+  await expect(verify).toBeChecked();
+  await verify.uncheck();
+  await page.locator("#node-config-dialog-ok").click();
+  await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
+
+  const id = await page.evaluate(() => {
+    let found;
+    RED.nodes.eachConfig((node) => {
+      if (node.name === "unverified-queue") {
+        found = node.id;
+      }
+    });
+    return found;
+  });
+  expect(
+    await page.evaluate((id) => RED.nodes.node(id).tlsRejectUnauthorized, id),
+  ).toBe(false);
+  // Reopening shows the saved choice, not the default.
+  await page.evaluate((id) => {
+    RED.editor.editConfig("", "bullmq-queue-server", id);
+  }, id);
+  await expect(page.locator("#node-config-input-name")).toBeVisible();
+  await expect(verify).not.toBeChecked();
+});
+
+// An imported flow can hold null or "" for TLS verification, which the runtime
+// treats as on, or a ${NAME} reference that Node-RED resolves at runtime.
+// Editing anything else in the dialog and deploying must keep verification on,
+// or keep the reference, in the deployed flow.
+for (const [saved, expected] of [
+  [undefined, true],
+  [null, true],
+  ["", true],
+  ["${VERIFY_TLS}", "${VERIFY_TLS}"],
+  ["$(VERIFY_TLS)", "$(VERIFY_TLS)"],
+  ["$(VERIFY_TLS(prod))", "$(VERIFY_TLS(prod))"],
+]) {
+  test(`an imported config with tlsRejectUnauthorized ${JSON.stringify(saved)} deploys as ${JSON.stringify(expected)}`, async ({
+    page,
+  }) => {
+    await openEditor(page);
+    // Unique per run: the deployed flows stay on the shared server.
+    const id = `tlsimport${Date.now().toString(16)}${Math.random().toString(16).slice(2, 6)}`;
+    await page.locator("#red-ui-workspace-chart").click();
+    await page.keyboard.press("Control+i");
+    await page.locator("#red-ui-clipboard-dialog-import-text").fill(
+      JSON.stringify([
+        {
+          id,
+          type: "bullmq-queue-server",
+          name: `${id}-before`,
+          backend: "redis",
+          deployment: "single",
+          address: "127.0.0.1",
+          port: "6379",
+          tls: true,
+          tlsRejectUnauthorized: saved,
+        },
+      ]),
+    );
+    await page.locator("#red-ui-clipboard-dialog-ok").click();
+    await expect(page.locator("#red-ui-clipboard-dialog-ok")).toBeHidden();
+
+    await page.evaluate((id) => {
+      RED.editor.editConfig("", "bullmq-queue-server", id);
+    }, id);
+    const box = page.locator("#node-config-input-tlsRejectUnauthorized");
+    if (expected === true) {
+      await expect(box).toBeChecked();
+    } else {
+      expect(await box.evaluate((el) => el.indeterminate)).toBe(true);
+    }
+    // TLS is on, so its rows (Verify TLS among them) are reachable.
+    await expect(box).toBeVisible();
+    await page.locator("#node-config-input-name").fill(`${id}-after`);
+    await page.locator("#node-config-dialog-ok").click();
+    await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
+
+    const deployed = page.locator(".red-ui-notification", {
+      hasText: "Successfully deployed",
+    });
+    await page.locator("#red-ui-header-button-deploy").click();
+    await expect(deployed).toBeVisible();
+    const node = (await (await page.request.get("/flows")).json()).find(
+      (n) => n.id === id,
+    );
+    expect(node.name).toBe(`${id}-after`);
+    expect(node.tlsRejectUnauthorized).toBe(expected);
+  });
+}
+
+// TLS itself set by an environment variable: the certificate rows stay
+// reachable, and an edit to one of them keeps the reference.
+test("a config with TLS set by ${USE_TLS} shows its TLS rows and keeps the reference", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const id = `tlsenv${Date.now().toString(16)}`;
+  await page.evaluate((id) => {
+    RED.view.importNodes([
+      {
+        id,
+        type: "bullmq-queue-server",
+        name: id,
+        backend: "redis",
+        deployment: "single",
+        address: "127.0.0.1",
+        port: "6379",
+        tls: "${USE_TLS}",
+      },
+    ]);
+    RED.editor.editConfig("", "bullmq-queue-server", id);
+  }, id);
+  await expect(page.locator("#node-config-input-tlsServerName")).toBeVisible();
+  await page.locator("#node-config-input-tlsServerName").fill("redis.example");
+  await page.locator("#node-config-dialog-ok").click();
+  await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
+  const node = await page.evaluate((id) => {
+    const n = RED.nodes.node(id);
+    return { tls: n.tls, tlsServerName: n.tlsServerName };
+  }, id);
+  expect(node).toEqual({ tls: "${USE_TLS}", tlsServerName: "redis.example" });
 });

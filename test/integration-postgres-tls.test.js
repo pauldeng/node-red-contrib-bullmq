@@ -186,9 +186,12 @@ const { liveTest } = createLiveSuite(() => startPostgresTls());
 
 // The config node's password and CA are Node-RED credentials, so they travel in the deploy body
 // and never in the flow itself. `ca: false` leaves the CA out.
-function tlsQueueNode(store, id, name, { ca = true } = {}) {
+function tlsQueueNode(store, id, name, { ca = true, verify = true } = {}) {
   return {
-    ...POSTGRES_ADAPTER.queueConfig(id, name, store, { tls: true }),
+    ...POSTGRES_ADAPTER.queueConfig(id, name, store, {
+      tls: true,
+      ...(verify ? {} : { tlsRejectUnauthorized: false }),
+    }),
     credentials: {
       ...POSTGRES_ADAPTER.credentials(store).queue,
       ...(ca
@@ -255,24 +258,59 @@ liveTest(
       "connected",
       "the backend must be connected over TLS, not merely appear to work",
     );
-    // The server's own view of its sessions: this package's connections (never the plain
-    // `pg` client below) are TLS sessions. A plaintext downgrade would leave none.
-    const client = postgresClient(store);
-    await client.connect();
-    try {
-      const { rows } = await client.query(
-        `SELECT count(*)::int AS tls_sessions
-           FROM pg_stat_ssl s JOIN pg_stat_activity a ON a.pid = s.pid
-          WHERE s.ssl AND a.usename = $1 AND a.pid <> pg_backend_pid()`,
-        [store.user],
-      );
-      assert.ok(
-        rows[0].tls_sessions > 0,
-        "the Node-RED backend must hold TLS sessions on the server",
-      );
-    } finally {
-      await client.end();
-    }
+    assert.ok(
+      (await tlsSessions(store)) > 0,
+      "the Node-RED backend must hold TLS sessions on the server",
+    );
+  },
+);
+
+// The server's own view of its sessions: this package's connections (never the plain `pg`
+// client used here) are TLS sessions. A plaintext downgrade would leave none.
+async function tlsSessions(store) {
+  const client = postgresClient(store);
+  await client.connect();
+  try {
+    const { rows } = await client.query(
+      `SELECT count(*)::int AS tls_sessions
+         FROM pg_stat_ssl s JOIN pg_stat_activity a ON a.pid = s.pid
+        WHERE s.ssl AND a.usename = $1 AND a.pid <> pg_backend_pid()`,
+      [store.user],
+    );
+    return rows[0].tls_sessions;
+  } finally {
+    await client.end();
+  }
+}
+
+liveTest(
+  "PostgreSQL TLS",
+  "PostgreSQL backend over TLS: with Verify TLS off and no CA, a self-signed server is accepted and the connection stays encrypted",
+  { skip: skipReason },
+  async ({ store, nr }) => {
+    const $ = scope("tlsnoverify");
+    await nr.deploy(
+      flow(
+        tlsQueueNode(store, $("queue"), "pgtlsnoverifycasts", {
+          ca: false,
+          verify: false,
+        }),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+      ),
+    );
+    const added = await request(nr, $, "cmd", {
+      cmd: "add",
+      payload: "unverified tls payload",
+    });
+    const read = await request(nr, $, "cmd", {
+      cmd: "getJob",
+      jobId: added.payload.id,
+    });
+    assert.equal(read.payload.data.payload, "unverified tls payload");
+    assert.ok(
+      (await tlsSessions(store)) > 0,
+      "skipping verification must not turn TLS off",
+    );
   },
 );
 

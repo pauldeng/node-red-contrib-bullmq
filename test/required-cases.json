@@ -93,6 +93,7 @@
     "PostgreSQL backend: four independently created backends migrate a fresh database exactly once",
     "PostgreSQL backend: the queue, worker, events and flow owners all use the one configured schema",
     "PostgreSQL backend over verified TLS: a job round-trips through the Node-RED nodes",
+    "PostgreSQL backend over TLS: with Verify TLS off and no CA, a self-signed server is accepted and the connection stays encrypted",
     "PostgreSQL backend over TLS: a missing CA with tlsRejectUnauthorized on fails with a clear certificate error, not a silent plaintext downgrade",
     "redis only: flow, run and events report a lost store on their own node, and the config node reports none",
     "PostgreSQL backend: a bullmq flow deployed alone against an unmigrated schema reports through the config node, once, and not on itself",

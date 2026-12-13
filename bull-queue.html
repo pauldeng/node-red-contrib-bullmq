@@ -166,8 +166,14 @@
       $(".bull-cluster-row").toggle(!postgres && deployment === "cluster");
       $(".bull-sentinel-row").toggle(!postgres && deployment === "sentinel");
       $(".bull-db-row").toggle(!postgres && deployment !== "cluster");
-      $(".bull-tls-row").toggle($("#node-config-input-tls").is(":checked"));
-      $(".bull-telemetry-row").toggle($("#node-config-input-telemetry").is(":checked"));
+      // An undetermined box (a ${NAME} reference) may be on at runtime, so its
+      // dependent rows stay reachable.
+      var onOrSet = function(id) {
+        var box = $("#node-config-input-" + id);
+        return box.is(":checked") || box.prop("indeterminate") === true;
+      };
+      $(".bull-tls-row").toggle(onOrSet("tls"));
+      $(".bull-telemetry-row").toggle(onOrSet("telemetry"));
     }
 
     RED.nodes.registerType("bullmq-queue-server", {
@@ -221,6 +227,19 @@
       label: function() {
         return this.name || this.address + ":" + this.port;
       },
+      oneditsave: function() {
+        // Node-RED reads every input after this runs, a checkbox as a boolean.
+        // An untouched ${NAME} box becomes a text input holding the reference,
+        // so the saved flow keeps it instead of a guessed true or false.
+        var refs = this._bullmqEnvRefs || {};
+        Object.keys(refs).forEach(function(name) {
+          $("#node-config-input-" + name).attr("type", "text").val(refs[name]);
+        });
+        delete this._bullmqEnvRefs;
+      },
+      oneditcancel: function() {
+        delete this._bullmqEnvRefs;
+      },
       oneditprepare: function() {
         // A flow saved before the backend selector existed has no backend or
         // migrate property, and editor defaults never migrate saved JSON: the
@@ -231,9 +250,55 @@
         if (!this.backend) {
           $("#node-config-input-backend").val("redis");
         }
-        if (this.migrate === undefined) {
-          $("#node-config-input-migrate").prop("checked", true);
-        }
+        // Every box shows what the runtime will do with the saved value
+        // (toBoolean in lib/connections.js): a missing, null or empty value is
+        // the runtime default, and "false" is off. Node-RED itself would show
+        // any truthy value as checked and any other as unchecked, so saving an
+        // imported flow could silently turn TLS verification off.
+        var runtimeBoolean = function(value, defaultValue) {
+          if (value === undefined || value === null || value === "") {
+            return defaultValue;
+          }
+          if (typeof value === "boolean") {
+            return value;
+          }
+          if (typeof value === "number") {
+            return value !== 0;
+          }
+          return ["true", "1", "yes", "on"].indexOf(String(value).toLowerCase()) !== -1;
+        };
+        var node = this;
+        // A ${NAME} or $(NAME) value is resolved by Node-RED at runtime, so the dialog
+        // cannot show it as on or off. Keep it, shown as undetermined, until the
+        // user changes the box; oneditsave writes it back.
+        // The same patterns Node-RED resolves at runtime
+        // (EnvVarPropertyRE and EnvVarPropertyRE_old in @node-red/runtime).
+        var ENV_REF = /^(\$\{\S+\}|\$\(\S+\))$/;
+        node._bullmqEnvRefs = {};
+        [
+          ["migrate", true],
+          ["tls", false],
+          ["sentinelTls", false],
+          ["tlsRejectUnauthorized", true],
+          ["telemetry", false],
+          ["telemetryMetrics", false]
+        ].forEach(function(entry) {
+          var box = $("#node-config-input-" + entry[0]);
+          var value = node[entry[0]];
+          if (typeof value === "string" && ENV_REF.test(value)) {
+            node._bullmqEnvRefs[entry[0]] = value;
+            box.prop("checked", false).prop("indeterminate", true)
+              .attr("title", "Set by " + value + " at runtime");
+            // A click (mouse or keyboard), not "change": the dialog's own
+            // row toggles trigger change on these boxes while it opens.
+            box.one("click", function() {
+              delete node._bullmqEnvRefs[entry[0]];
+              box.removeAttr("title");
+            });
+            return;
+          }
+          box.prop("checked", runtimeBoolean(value, entry[1]));
+        });
         // One saved port field serves both backends. Keep one value per mode
         // while the dialog is open so even a deliberate Redis port of 5432
         // survives a round-trip through PostgreSQL.

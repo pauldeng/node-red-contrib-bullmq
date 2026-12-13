@@ -112,7 +112,7 @@ test("backend selection drives row visibility and preserves per-backend ports", 
   );
 });
 
-test("config editor seeds backend and migrate for flows saved without them", () => {
+test("config editor seeds backend for flows saved without it", () => {
   // Editor defaults never migrate saved JSON, so a flow saved before the
   // backend selector existed must still open as Redis with migrations on.
   assert.match(html, /backend: \{ value: "redis"/);
@@ -121,10 +121,8 @@ test("config editor seeds backend and migrate for flows saved without them", () 
     html,
     /if \(!this\.backend\) \{\s*\$\("#node-config-input-backend"\)\.val\("redis"\);/,
   );
-  assert.match(
-    html,
-    /if \(this\.migrate === undefined\) \{\s*\$\("#node-config-input-migrate"\)\.prop\("checked", true\);/,
-  );
+  // The migrate box itself is checked live: editor.spec.js opens a config saved
+  // without it and saves it back on.
 });
 
 test("worker, job, events, and flow editors expose their stable config fields", () => {
@@ -325,17 +323,10 @@ test("editor hides irrelevant rows and teaches configured completion", () => {
   assert.match(helpBlock("bullmq job"), /delete msg\.cmd;/);
 });
 
-test("telemetry fields default off and their rows toggle with the telemetry checkbox", () => {
+test("telemetry fields default off and have their own rows", () => {
   assert.match(html, /telemetry:\s*\{\s*value:\s*false\s*\}/);
   assert.match(html, /telemetryServiceName:\s*\{\s*value:\s*""\s*\}/);
   assert.match(html, /telemetryMetrics:\s*\{\s*value:\s*false\s*\}/);
   assert.match(html, /class="form-row bull-telemetry-row"/);
-  assert.match(
-    html,
-    /\$\("\.bull-telemetry-row"\)\.toggle\(\$\("#node-config-input-telemetry"\)\.is\(":checked"\)\)/,
-  );
-  assert.match(
-    html,
-    /\$\("#node-config-input-telemetry"\)\.on\("change", updateBullQueueServerRows\)/,
-  );
+  // The rows toggling with the box is checked live in editor.spec.js.
 });
