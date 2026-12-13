@@ -7,7 +7,9 @@ All notable changes to this package are documented here.
 - Upgraded to BullMQ 6.7.14 (from 6.3.1), pinned exactly. The shutdown workarounds for an unreachable Redis were re-checked against the 6.7.14 source and still apply.
 - Documented the deduplication job options `ttl`, `extend`, `replace` and `reschedule` (BullMQ 6.6.0), with a debounce example, in the `bullmq cmd` help, `docs/COMMANDS.md` and `docs/NODE_GUIDE.md`. `reschedule` acts only while the existing job is delayed, and `replace: true` overrides it.
 - On PostgreSQL, `getJobCounts` on a paused queue now counts a waiting job as `waiting`, like Redis. BullMQ 6.3.1 reported it as 0. This comes from the BullMQ upgrade.
+- Added the `getDelayedCount` command. It counts the delayed jobs and replies with a number in `msg.payload`. With `msg.timestamp` (epoch milliseconds or a `Date`), it counts only the delayed jobs due strictly before that time. The command rejects any other `msg.timestamp`. It is a new command, so no flow changes.
 - Added a debounce step with `deduplication.reschedule` to `examples/delayed_jobs.json`.
+- Added `getDelayedCount` steps, with and without `msg.timestamp`, to `examples/delayed_jobs.json`.
 
 ## 2.0.0 - 2026-08-26
 

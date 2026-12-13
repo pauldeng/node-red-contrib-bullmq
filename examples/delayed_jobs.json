@@ -81,7 +81,7 @@
     "limiterMax": "",
     "limiterDuration": "",
     "x": 160,
-    "y": 630,
+    "y": 840,
     "wires": [["debug-delay-worker"]]
   },
   {
@@ -96,7 +96,7 @@
     "complete": "true",
     "targetType": "full",
     "x": 420,
-    "y": 630,
+    "y": 840,
     "wires": []
   },
   {
@@ -208,6 +208,114 @@
     "wires": [["cmd-delayed-jobs"]]
   },
   {
+    "id": "inject-delay-count-all",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 330,
+    "wires": [["fn-delay-count-all"]]
+  },
+  {
+    "id": "fn-delay-count-all",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount",
+    "func": "msg.cmd = \"getDelayedCount\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 330,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-count-5min",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount before +5 minutes",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 400,
+    "wires": [["fn-delay-count-5min"]]
+  },
+  {
+    "id": "fn-delay-count-5min",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount (due in 5 minutes)",
+    "func": "msg.cmd = \"getDelayedCount\";\nmsg.timestamp = Date.now() + 5 * 60 * 1000;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 400,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-count-20min",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount before +20 minutes",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 470,
+    "wires": [["fn-delay-count-20min"]]
+  },
+  {
+    "id": "fn-delay-count-20min",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount (due in 20 minutes)",
+    "func": "msg.cmd = \"getDelayedCount\";\nmsg.timestamp = Date.now() + 20 * 60 * 1000;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 470,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
     "id": "inject-delay-change",
     "type": "inject",
     "z": "flow-delayed-jobs",
@@ -225,7 +333,7 @@
     "payload": "",
     "payloadType": "str",
     "x": 190,
-    "y": 330,
+    "y": 540,
     "wires": [["fn-delay-change"]]
   },
   {
@@ -240,7 +348,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 330,
+    "y": 540,
     "wires": [["cmd-delayed-jobs"]]
   },
   {
@@ -261,7 +369,7 @@
     "payload": "",
     "payloadType": "str",
     "x": 190,
-    "y": 400,
+    "y": 610,
     "wires": [["fn-delay-promote"]]
   },
   {
@@ -276,7 +384,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 400,
+    "y": 610,
     "wires": [["cmd-delayed-jobs"]]
   },
   {
@@ -297,7 +405,7 @@
     "payload": "",
     "payloadType": "str",
     "x": 190,
-    "y": 540,
+    "y": 750,
     "wires": [["fn-delay-promote-all"]]
   },
   {
@@ -312,7 +420,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 540,
+    "y": 750,
     "wires": [["cmd-delayed-jobs"]]
   },
   {
@@ -322,7 +430,7 @@
     "name": "step: send command",
     "queue": "queue-delayed-steps",
     "x": 760,
-    "y": 700,
+    "y": 910,
     "wires": [["debug-delay-result"]]
   },
   {
@@ -343,7 +451,7 @@
     "payload": "",
     "payloadType": "str",
     "x": 190,
-    "y": 700,
+    "y": 910,
     "wires": [["fn-step-add"]]
   },
   {
@@ -358,7 +466,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 700,
+    "y": 910,
     "wires": [["cmd-delay-steps"]]
   },
   {
@@ -373,7 +481,7 @@
     "limiterMax": "",
     "limiterDuration": "",
     "x": 160,
-    "y": 780,
+    "y": 990,
     "wires": [["fn-step-route"]]
   },
   {
@@ -388,7 +496,7 @@
     "finalize": "",
     "libs": [],
     "x": 400,
-    "y": 780,
+    "y": 990,
     "wires": [["job-step-record"], ["job-step-finish"]]
   },
   {
@@ -398,7 +506,7 @@
     "name": "record step: updateData",
     "action": "updateData",
     "x": 640,
-    "y": 760,
+    "y": 970,
     "wires": [["job-step-delay"]]
   },
   {
@@ -408,7 +516,7 @@
     "name": "delay: moveToDelayed",
     "action": "moveToDelayed",
     "x": 860,
-    "y": 760,
+    "y": 970,
     "wires": [["debug-step-output"]]
   },
   {
@@ -418,7 +526,7 @@
     "name": "finish: complete",
     "action": "complete",
     "x": 640,
-    "y": 820,
+    "y": 1030,
     "wires": [["debug-step-output"]]
   },
   {
@@ -433,7 +541,7 @@
     "complete": "true",
     "targetType": "full",
     "x": 1080,
-    "y": 790,
+    "y": 1000,
     "wires": []
   },
   {
@@ -454,7 +562,7 @@
     "payload": "",
     "payloadType": "str",
     "x": 190,
-    "y": 470,
+    "y": 680,
     "wires": [["fn-delay-add-second"]]
   },
   {
@@ -469,7 +577,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 470,
+    "y": 680,
     "wires": [["cmd-delayed-jobs"]]
   },
   {
@@ -490,7 +598,7 @@
     "payload": "300000",
     "payloadType": "num",
     "x": 190,
-    "y": 900,
+    "y": 1110,
     "wires": [["fn-debounce-add"]]
   },
   {
@@ -511,7 +619,7 @@
     "payload": "600000",
     "payloadType": "num",
     "x": 190,
-    "y": 960,
+    "y": 1170,
     "wires": [["fn-debounce-add"]]
   },
   {
@@ -526,7 +634,7 @@
     "finalize": "",
     "libs": [],
     "x": 470,
-    "y": 930,
+    "y": 1140,
     "wires": [["cmd-delayed-jobs"]]
   }
 ]

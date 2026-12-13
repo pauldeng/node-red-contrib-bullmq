@@ -20,11 +20,20 @@
 ## Delayed Jobs
 
 - `getDelayed`
+- `getDelayedCount`
 - `changeDelay`
 - `promoteJob`
 - `promoteJobs`
 
 Add a delayed job with `msg.jobopts.delay`.
+
+`getDelayedCount` returns the number of delayed jobs in `msg.payload`, as a number. Without `msg.timestamp`, it counts every delayed job. With `msg.timestamp`, it counts only the delayed jobs due _strictly before_ that time. A job due at exactly `msg.timestamp` is not counted. Set `msg.timestamp` to a whole number of epoch milliseconds (0 or more), or to a `Date` at or after 1970-01-01T00:00:00Z. A missing or `null` `msg.timestamp` counts every delayed job. The command rejects any other value, such as a string, a fraction, a negative number, a number larger than `Number.MAX_SAFE_INTEGER`, `NaN`, `Infinity` and an invalid `Date`. Overdue jobs that are still delayed are counted too. On Redis, the bound is exact only for timestamps before September 2039: for a later timestamp, BullMQ's Redis score loses precision, and a job due at exactly `msg.timestamp` can be counted. BullMQ 6.7.0 or newer is required.
+
+```js
+msg.cmd = "getDelayedCount";
+msg.timestamp = Date.now() + 5 * 60 * 1000; // delayed jobs due before 5 minutes from now, overdue jobs included
+return msg;
+```
 
 One one-off job, delayed by 10 seconds:
 

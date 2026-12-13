@@ -291,6 +291,8 @@ test("the delayed job and scheduler lifecycle examples are documented and comple
         "delay: 600000",
         '"getJobState"',
         '"getDelayed"',
+        '"getDelayedCount"',
+        "msg.timestamp",
         '"changeDelay"',
         '"promoteJob"',
         '"promoteJobs"',

@@ -42,6 +42,45 @@ test("rejects repeat options on add", async () => {
   assert.deepEqual(queue.calls, []);
 });
 
+test("rejects a getDelayedCount timestamp that is not a whole, non-negative number of milliseconds or a Date", async () => {
+  for (const timestamp of [
+    "1700000000000",
+    NaN,
+    Infinity,
+    {},
+    true,
+    new Date(NaN),
+    1700000000000.5,
+    2 ** 53,
+    -1,
+  ]) {
+    const queue = createRecordingQueue();
+    await assert.rejects(
+      () => dispatchCommand(queue, { cmd: "getDelayedCount", timestamp }),
+      /msg\.timestamp must be a whole number of epoch milliseconds/,
+    );
+    assert.deepEqual(queue.calls, []);
+  }
+});
+
+// A live message cannot carry a Date (the harness sends JSON), so the conversion is checked here.
+test("getDelayedCount accepts a Date from another JavaScript context", async () => {
+  const queue = createRecordingQueue({ getDelayedCount: 1 });
+  const date = require("node:vm").runInNewContext("new Date(1700000000000)");
+  await dispatchCommand(queue, { cmd: "getDelayedCount", timestamp: date });
+  assert.deepEqual(queue.calls, [["getDelayedCount", 1700000000000]]);
+});
+
+test("getDelayedCount converts a Date timestamp to milliseconds", async () => {
+  const queue = createRecordingQueue({ getDelayedCount: 2 });
+  const reply = await dispatchCommand(queue, {
+    cmd: "getDelayedCount",
+    timestamp: new Date(1700000000000),
+  });
+  assert.equal(reply, 2);
+  assert.deepEqual(queue.calls, [["getDelayedCount", 1700000000000]]);
+});
+
 test("rejects removed scheduler repeat fields", async () => {
   for (const repeat of [
     { cron: "*/1 * * * *" },

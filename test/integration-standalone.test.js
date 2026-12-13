@@ -1611,6 +1611,31 @@ for (const adapter of ADAPTERS) {
           ),
           ["dj-3", "dj-2"],
         );
+        // getDelayedCount counts the delayed jobs due strictly before msg.timestamp, and
+        // every delayed job without it. The three jobs are due 100 s apart.
+        const due = [];
+        for (const jobId of ["dj-1", "dj-2", "dj-3"]) {
+          const { timestamp, opts } = await producer.getJob(jobId);
+          due.push(timestamp + opts.delay);
+        }
+        assert.ok(due[0] < due[1] && due[1] < due[2], "known due times");
+        const between = due[0] + 1000;
+        for (const [timestamp, count] of [
+          [undefined, 3],
+          [between, 1],
+          [due[0] - 1000, 0],
+          [due[2] + 1000, 3],
+        ]) {
+          const reply = await p(
+            "getDelayedCount",
+            timestamp === undefined ? {} : { timestamp },
+          );
+          assert.equal(reply, count);
+          assert.equal(reply, await producer.getDelayedCount(timestamp));
+        }
+        // The bound is exclusive: a job due exactly at the timestamp is not counted.
+        assert.equal(await p("getDelayedCount", { timestamp: due[0] }), 0);
+        assert.equal(await p("getDelayedCount", { timestamp: due[0] + 1 }), 1);
         // A flow parent whose child has not run waits in "waiting-children", a state
         // that the default (no types) query must include.
         await request(nr, $, "flow", {
@@ -4309,6 +4334,20 @@ for (const adapter of ADAPTERS) {
             listed.payload.map((job) => job.id),
             ["delayed-report"],
           );
+
+          // getDelayedCount: the job is due in 10 minutes, so a bound 5 minutes ahead counts
+          // none and a bound 20 minutes ahead counts it. Each reply equals the queue's own count.
+          const counted = async (injectId) => {
+            const reply = await fire(injectId);
+            assert.equal(
+              reply.payload,
+              await producer.getDelayedCount(reply.timestamp),
+            );
+            return reply.payload;
+          };
+          assert.equal(await counted("inject-delay-count-all"), 1);
+          assert.equal(await counted("inject-delay-count-5min"), 0);
+          assert.equal(await counted("inject-delay-count-20min"), 1);
 
           const changed = await fire("inject-delay-change");
           assert.equal(changed.payload.delay, 300000);

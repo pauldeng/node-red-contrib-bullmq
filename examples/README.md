@@ -70,6 +70,9 @@ Delayed jobs on the `delaycasts` queue, and a step job on the `delaysteps` queue
 - `delay: add job with delay` sends `add` with `msg.jobopts.delay` of ten minutes and the job id `delayed-report`.
 - `delay: getJobState` shows the state `delayed`.
 - `delay: getDelayed` lists the waiting delayed jobs.
+- `delay: getDelayedCount` sends `getDelayedCount` without `msg.timestamp`. The reply in `msg.payload` is the number of every delayed job in the queue. It is `1` when `delayed-report` is the only delayed job, for example on a new queue. Other delayed jobs, such as `debounce-report` from the debounce steps, add to the count without `msg.timestamp`. They add to a count with `msg.timestamp` only when they are due before that time.
+- `delay: getDelayedCount before +5 minutes` sets `msg.timestamp` to five minutes from now. The command counts only the delayed jobs due strictly before that time. When you click this node less than five minutes after you add the job, the job is due after the bound, and the reply is `0`.
+- `delay: getDelayedCount before +20 minutes` sets `msg.timestamp` to 20 minutes from now. The reply is `1` while `delayed-report` is still delayed, that is, less than ten minutes after you add it.
 - `delay: changeDelay to 5 minutes` sets a new delay with `msg.delay`.
 - `delay: promoteJob (run now)` makes the job run at once. The `delay: worker` node sends it to the debug node.
 - `delay: add a second delayed job` adds the job `delayed-report-2`, so the next node has a job to promote.
