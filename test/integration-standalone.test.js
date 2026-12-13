@@ -15,6 +15,7 @@ const net = require("node:net");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
+const { Queue } = require("bullmq");
 const vm = require("node:vm");
 
 const { serializeJob } = require("../lib/serialization");
@@ -30,6 +31,7 @@ const {
   scope,
   through,
 } = require("./helpers/live");
+const { runExitChild } = require("./helpers/exit-child");
 const { startNodeRed } = require("./helpers/node-red");
 const { ADAPTERS, REDIS_ADAPTER } = require("./helpers/stores");
 
@@ -5517,6 +5519,102 @@ for (const adapter of ADAPTERS) {
       });
     },
   );
+}
+
+// A leaked client socket or timer keeps a process alive, and only a separate process shows that. This
+// is the previously connected case: the worker processed a job (so BullMQ's stalled-job and lock-renewal
+// timers are armed), Redis is then cut through a stand-in proxy, and the nodes close. The child
+// (test/helpers/shutdown-child.js) must exit with code 0 on its own. A job in flight at the cut is
+// covered only by the manual A10 harness.
+test(
+  "redis only: a connected worker that loses Redis exits by itself after its nodes close",
+  { skip: skipFor(REDIS_ADAPTER), timeout: 60000 },
+  async () => {
+    const store = await REDIS_ADAPTER.start();
+    const sockets = new Set();
+    let proxy;
+    let queue;
+    try {
+      proxy = net.createServer((client) => {
+        const upstream = net.connect(store.port, "127.0.0.1");
+        for (const socket of [client, upstream]) {
+          sockets.add(socket);
+          socket.on("close", () => sockets.delete(socket));
+          socket.on("error", () => {});
+        }
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      queue = new Queue("exit-by-itself", {
+        connection: { host: "127.0.0.1", port: store.port },
+      });
+      await runExitChild("connected", {
+        port: proxy.address().port,
+        async until(child, signal) {
+          // The listener goes up before the add, so an early "armed" is not missed. Both waits run
+          // under the one deadline and are awaited together, so neither a stalled reply nor an early
+          // rejection can outlive the deadline or go unhandled.
+          const armed = once(child, "message", { signal });
+          const added = untilAborted(queue.add("probe", {}), signal);
+          const [[message]] = await Promise.all([armed, added]);
+          assert.equal(message.type, "armed");
+          // Cut: stop accepting and drop every live socket, so the worker sees a lost Redis.
+          const stopped = once(proxy, "close", { signal });
+          proxy.close();
+          for (const socket of sockets) {
+            socket.destroy();
+          }
+          await stopped;
+        },
+      });
+    } finally {
+      // Nested, so one failed step never skips the next: no proxy, socket, queue or store outlives the test.
+      try {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        if (proxy?.listening) {
+          proxy.close();
+        }
+      } finally {
+        try {
+          if (queue) {
+            try {
+              // QUIT over a silent connection can hang, so the close is bounded.
+              await untilAborted(queue.close(), AbortSignal.timeout(5000));
+            } catch {
+              // Not awaited: disconnect() can hang on the same connection. Errors are consumed here.
+              void (async () => {
+                try {
+                  await queue.disconnect();
+                } catch {
+                  // best effort: the store is stopped next
+                }
+              })();
+            }
+          }
+        } finally {
+          await store.stop();
+        }
+      }
+    }
+  },
+);
+
+// Settles with `promise`, or rejects with the signal's reason when the signal aborts first.
+async function untilAborted(promise, signal) {
+  const stop = new AbortController();
+  const aborted = (async () => {
+    await once(signal, "abort", { signal: stop.signal });
+    throw signal.reason;
+  })();
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    stop.abort();
+  }
 }
 
 // Redis-only, and stated rather than skipped: this restarts the store

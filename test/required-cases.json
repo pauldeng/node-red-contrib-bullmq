@@ -78,7 +78,8 @@
     "redis: manual acknowledgement fails the attempt when the Ack Timeout elapses",
     "postgres: manual acknowledgement fails the attempt when the Ack Timeout elapses",
     "redis: exponential backoff with attempts 3 retries a failing job twice before it fails",
-    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails"
+    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails",
+    "redis only: a connected worker that loses Redis exits by itself after its nodes close"
   ],
   "full": [
     "redis: scheduler endDate stops the series",

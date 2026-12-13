@@ -5,6 +5,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 
 const registerBullMQNodes = require("../bull-queue");
+const { runExitChild } = require("./helpers/exit-child");
 
 // Nothing listens on this port: every connection attempt fails immediately
 // and ioredis keeps retrying, which is exactly the state a Node-RED user is
@@ -423,8 +424,8 @@ test("config close force-disconnects within one shutdown budget", async () => {
   }
 });
 
-// K2: BullMQ timers left after a forced disconnect are visible only inside the process.
-test("config close stops BullMQ worker timers after a forced disconnect", async () => {
+// K2: a close() cut off by the budget cannot be forced live in a deterministic way for the timers (PostgreSQL stalled query).
+test("config close force-disconnects both raw clients and stops the timers of a BullMQ owner", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
   const server = buildServerNode(RED);
@@ -447,8 +448,8 @@ test("config close stops BullMQ worker timers after a forced disconnect", async 
         blockingConnection: { _client: fakeClient("blockingConnection") },
       };
     },
-    // A Worker keeps two self-rescheduling timers that only its own close()
-    // clears, and that close() is exactly what hung above.
+    // A Worker keeps two self-rescheduling timers. A close() that the budget cut off (a PostgreSQL
+    // worker with a stalled query) never reaches the step that clears them.
     lockManager: {
       async close() {
         stopped.push("lockManager");
@@ -479,13 +480,58 @@ test("config close stops BullMQ worker timers after a forced disconnect", async 
     assert.deepEqual(
       stopped.sort(),
       ["lockManager", "stalledChecker"],
-      "forceDisconnect must stop the worker timers that the hung close() never reached",
+      "forceDisconnect must stop the worker timers of a close() that the budget cut off",
     );
   } finally {
     neverGate.emit("release");
     forceCleanup(server);
   }
 });
+
+// K2: a leaked client socket or reconnect timer keeps a process alive, and only a separate process shows that. The child
+// closes a worker, a QueueEvents consumer and a flow producer, then idles with nothing but its own handles. It must exit with
+// code 0 on its own, and the parent waits for the child's close event, not for a fixed time. The wait cap is a hang detector.
+// Coverage: "refused" and "silent" start with Redis unreachable, so BullMQ never arms its stalled-job timer there. The
+// connected-worker case lives in test/integration-standalone.test.js, because it needs Docker. A job in flight at the cut
+// (the A10 b-lock case) is covered only by the manual A10 harness.
+for (const mode of ["refused", "silent"]) {
+  test(`process exits by itself after nodes close against ${mode} Redis`, async () => {
+    const accepted = new EventEmitter();
+    const held = new Set();
+    const listener = net.createServer((socket) => {
+      held.add(socket);
+      socket.on("error", () => {});
+      accepted.emit("accepted");
+    });
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const port = listener.address().port;
+    if (mode === "refused") {
+      listener.close();
+      await once(listener, "close");
+    }
+    await runExitChild(mode, {
+      port,
+      onStdio() {
+        for (const socket of held) {
+          socket.destroy();
+        }
+        if (mode === "silent") {
+          listener.close();
+        }
+      },
+      async until(child, signal) {
+        if (mode === "silent") {
+          // The silent server must hold the cold-start connection before the close starts.
+          await once(accepted, "accepted", {
+            signal,
+          });
+          child.send({ go: true });
+        }
+      },
+    });
+  });
+}
 
 // K2: a slow graceful close is a race window a live store cannot hold open.
 test("config close lets a healthy connection finish a slow graceful close", async () => {

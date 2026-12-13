@@ -143,23 +143,17 @@ async function forceDisconnect(resource) {
       backend.blockingConnection && backend.blockingConnection._client,
     );
   }
-  // Measured on installed BullMQ 6.7.14, for a worker that processed a job
-  // and then lost Redis: Worker.close() stops at its very first cleanup step,
-  // which awaits the 'end' event of a client that is still reconnecting. It
-  // never reaches its own lockManager.close() (step 2), so the self-re-arming
-  // lock-renewal timer is never cancelled -- stop it here directly so it cannot
-  // outlive the resource and keep the process alive. This holds on a cold
-  // start too: Worker autorun calls run() from the constructor, which starts
-  // the timer before any connection succeeds. Without this line the timer
-  // stayed active after close() gave up (cold start, blocking state and
-  // lock-renewal state alike).
+  // Worker timer cleanup, kept for a Worker whose close() the close budget cut off. Today that
+  // is a PostgreSQL Worker with a stalled query on an established session: connectionTimeoutMillis
+  // does not reach it, the 11 s budget gives up, and the self-re-arming lock-renewal timer would
+  // outlive the resource and keep the process alive. On Redis with ioredis 6.1.1 this is not
+  // needed: after the raw disconnect above, Worker.close() continues and stops both timers
+  // itself (measured on BullMQ 6.7.14, cold start, blocked in BZPOPMIN and holding a job lock).
+  // Stopping them here is harmless there and required for PostgreSQL.
   if (resource.lockManager && typeof resource.lockManager.close === "function") {
     await resource.lockManager.close();
   }
-  // Same reasoning for the stalled-job checker: Worker.close() only stops it
-  // after the cleanup step that hung above, and each check reschedules its own
-  // timer. A cold-start worker has none yet (it starts after the first check);
-  // a worker that processed jobs has one.
+  // The stalled-job checker reschedules its own timer after every check, so stop it as well.
   if (typeof resource.stalledCheckStopper === "function") {
     resource.stalledCheckStopper();
   }
@@ -175,7 +169,8 @@ async function closeResource(resource, connection) {
   if (typeof resource.close !== "function") {
     // Raw ioredis connection: quit() never settles (or leaves a reconnect
     // loop running) while the server is unreachable, so only quit ready
-    // connections and force-disconnect everything else.
+    // connections and force-disconnect everything else. A quit() on a
+    // reconnecting client can settle while the client keeps reconnecting.
     if (resource.status === "ready" && typeof resource.quit === "function") {
       if ((await settleWithin(resource.quit(), CLOSE_GRACE_MS)) === "timeout") {
         await forceDisconnect(resource);

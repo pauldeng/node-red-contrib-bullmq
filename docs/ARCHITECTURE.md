@@ -60,7 +60,7 @@ Within that budget:
 1. The BullMQ owner's own graceful close (`Queue.close()` / `Worker.close()` / `QueueEvents.close()` / `FlowProducer.close()`). This alone succeeds whenever the datastore is reachable.
    - `QueueEvents.close()` calls `disconnect()` first, to interrupt the blocking read. On Redis that call can wait on connection readiness, so it can stay pending against an unreachable server.
    - The underlying `RedisConnection.close()` handles a connection that is still initializing directly. A cold producer can therefore close while its `add` is still pending.
-2. If graceful close times out, force-disconnect and stop Worker lock-renewal/stalled-check timers (`forceDisconnect`).
+2. If graceful close times out, force-disconnect and stop Worker lock-renewal/stalled-check timers (`forceDisconnect`). On Redis with ioredis 6.1.1, `Worker.close()` also stops the timers itself once the raw disconnect lets it continue. The package stop is kept for a Worker whose `close()` the budget cut off, which today is a PostgreSQL Worker with a stalled query on an established session.
 
 Step 2 differs by backend:
 
