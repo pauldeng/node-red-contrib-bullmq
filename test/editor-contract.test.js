@@ -287,3 +287,51 @@ test("telemetry fields default off and have their own rows", () => {
   assert.match(html, /telemetryMetrics:\s*\{\s*value:\s*false\s*\}/);
   // The rows toggling with the box is checked live in editor.spec.js.
 });
+
+test("help explains the hard options with a guide link and an example", () => {
+  const expected = {
+    "bullmq-queue-server": [
+      "https://docs.bullmq.io/bull/patterns/redis-cluster",
+      "https://docs.bullmq.io/guide/queues/auto-removal-of-jobs",
+      "https://docs.bullmq.io/guide/telemetry",
+      // The existing Migrations link: present once, not duplicated.
+      "https://docs.bullmq.io/guide/postgresql#migrations",
+    ],
+    "bullmq cmd": [
+      "https://www.nodecron.com/cron-tester.html",
+      "https://github.com/harrisiirak/cron-parser",
+      "https://docs.bullmq.io/guide/job-schedulers/repeat-strategies",
+      "*/10 * * * * *",
+      "0 30 9 * * 1-5",
+      "Quartz",
+      "https://docs.bullmq.io/guide/retrying-failing-jobs",
+      'type: "exponential"',
+      "https://docs.bullmq.io/guide/jobs/prioritized",
+      "changePriority",
+      "https://docs.bullmq.io/guide/queues/auto-removal-of-jobs",
+      "https://docs.bullmq.io/guide/queues/removing-jobs",
+      'msg.cmd = "clean"',
+      "msg.grace",
+      "https://docs.bullmq.io/guide/workers/concurrency",
+      "https://docs.bullmq.io/guide/queues/global-concurrency",
+      "https://docs.bullmq.io/guide/rate-limiting",
+    ],
+    "bullmq run": ["https://docs.bullmq.io/guide/workers/stalled-jobs"],
+    "bullmq flow": [
+      "https://docs.bullmq.io/guide/flows/fail-parent",
+      "https://docs.bullmq.io/guide/flows/ignore-dependency",
+      "https://docs.bullmq.io/guide/flows/remove-dependency",
+      "failParentOnFailure",
+      "ignoreDependencyOnFailure",
+      "removeDependencyOnFailure",
+    ],
+  };
+  for (const [type, texts] of Object.entries(expected)) {
+    const help = helpBlock(type);
+    for (const text of texts) {
+      assert.ok(help.includes(text), `${type} help must include ${text}`);
+    }
+  }
+  const migrations = "https://docs.bullmq.io/guide/postgresql#migrations";
+  assert.equal(html.split(migrations).length - 1, 1);
+});

@@ -101,7 +101,29 @@ Use timestamps with an explicit `Z` or numeric UTC offset. A past timestamp beco
 - `getCountsPerPriority`
 - `changePriority`
 
-Add a prioritized job with `msg.jobopts.priority`.
+Add a prioritized job with `msg.jobopts.priority`. A lower number runs first: `priority: 1` runs before `priority: 5`. A job without a priority (`0`) runs before all prioritized jobs. `changePriority` needs `msg.jobId` (the id that `add` returned) and `msg.priority`.
+
+```js
+msg.cmd = "changePriority";
+msg.jobId = "<id from add>";
+msg.priority = 1;
+return msg;
+```
+
+Guide: [BullMQ prioritized jobs](https://docs.bullmq.io/guide/jobs/prioritized).
+
+## Retries
+
+`msg.jobopts.attempts` is the total number of tries. `msg.jobopts.backoff` is the wait before each retry. A number gives a fixed wait in milliseconds. `{ type: "fixed", delay }` does the same. `{ type: "exponential", delay }` doubles the wait each time. With `attempts: 3`, a failing job runs 3 times: two retries, then it fails. A retry happens only when the job fails. A `bullmq run` node in Immediate mode completes the job when it sends the message. To retry a failed step later in the flow, use Completion Manual acknowledgement and wire the error path to a `bullmq job` node with Action `fail`. Wire the success path to a `bullmq job` node with Action `complete`, or the job times out and runs again.
+
+```js
+msg.cmd = "add";
+msg.payload = { url: "https://example.com" };
+msg.jobopts = { attempts: 3, backoff: { type: "exponential", delay: 1000 } };
+return msg;
+```
+
+Guide: [BullMQ retrying failing jobs](https://docs.bullmq.io/guide/retrying-failing-jobs).
 
 ## Deduplication
 
@@ -166,6 +188,29 @@ These `msg.repeat` fields are supported:
 
 Every job of a scheduler carries the name, data and options of `msg.template`. Its id is `repeat:<schedulerId>:<time>`. An `every` scheduler runs its first job at once, unless `startDate` or `offset` is set. Upsert an existing id to change its fields and template. The old pending job is replaced. If a new `pattern` has no run at or before `endDate`, BullMQ changes nothing.
 
+### Cron patterns
+
+BullMQ reads `msg.repeat.pattern` with [cron-parser](https://github.com/harrisiirak/cron-parser). A pattern has 5 or 6 fields. A 6-field pattern starts with an optional seconds field. The order is second, minute, hour, day of month, month, day of week.
+
+| Pattern          | Scheduled               |
+| ---------------- | ----------------------- |
+| `*/10 * * * * *` | every 10 seconds        |
+| `0 30 9 * * 1-5` | at 09:30:00 on weekdays |
+
+A time is a schedule, not a guarantee. BullMQ adds the next job when the current job starts. A busy worker can skip slots.
+
+```js
+msg.cmd = "upsertJobScheduler";
+msg.schedulerId = "weekday-report";
+msg.repeat = { pattern: "0 30 9 * * 1-5", tz: "UTC" };
+msg.template = { name: "report", data: { payload: "daily" } };
+return msg;
+```
+
+Set `tz`. Without it, the pattern uses the time zone of the Node-RED server. Quartz syntax is different. In cron-parser, `?` means the same as `*`, Monday is `1`, and Sunday is `0` or `7`. In Quartz, Sunday is `1`. Use day names (`MON-FRI`) to avoid the mistake. A Quartz year field does not work.
+
+To see the next run time, send `getJobScheduler` with the same `msg.schedulerId` and read `next`. The [nodecron tester](https://www.nodecron.com/cron-tester.html) reads a 6-field expression (seconds first) back in plain English. It does not show run times. Guide: [BullMQ repeat strategies](https://docs.bullmq.io/guide/job-schedulers/repeat-strategies).
+
 `getJobScheduler` and `getJobSchedulers` return `key`, `name`, `next`, `iterationCount`, and each of `pattern`, `every`, `limit`, `offset`, `tz`, `startDate` and `endDate` that is set.
 
 Removed repeatable-job command names fail with an error naming their BullMQ v6 replacement; see [MIGRATION.md](MIGRATION.md).
@@ -181,6 +226,18 @@ Removed repeatable-job command names fail with an error naming their BullMQ v6 r
 - `clean`
 - `stopAndRemoveAllJobs`
 - `getVersion`
+
+`clean` removes old jobs in one state. `msg.grace` is the minimum age in milliseconds (default `0`). `msg.limit` is the number of jobs to remove (default `1000`). `0` means no limit. BullMQ removes jobs in batches of up to 10000. With a limit of 10000 or less, it removes at most `msg.limit` jobs. With a higher limit, it can remove more. `msg.state` is `completed` (default), `failed`, `delayed`, `prioritized`, `wait` (or `waiting`) or `active`. Do not use `paused`. Do not clean `active` on PostgreSQL. It counts `msg.grace` from the enqueue time, ignores the job lock, and can remove a job that a worker is running. Redis skips locked jobs. `msg.payload` holds the ids of the removed jobs. `clean` does not remove a job scheduler or its next job; use `removeJobScheduler`. Do not clean a queue that holds flow jobs: BullMQ can delete a parent, run it without a child's result, or remove child results that a parent still needs. `msg.payload` does not list these changes. The Keep Completed and Keep Failed fields of the queue config node remove jobs automatically.
+
+```js
+msg.cmd = "clean";
+msg.grace = 3600000; // older than 1 hour
+msg.limit = 100;
+msg.state = "failed";
+return msg;
+```
+
+Guides: [auto removal of jobs](https://docs.bullmq.io/guide/queues/auto-removal-of-jobs) and [removing jobs](https://docs.bullmq.io/guide/queues/removing-jobs).
 
 `stopAndRemoveAllJobs` removes schedulers, drains waiting/delayed jobs, and cleans inactive states. It does not claim to safely remove active jobs.
 
@@ -200,7 +257,9 @@ Removed repeatable-job command names fail with an error naming their BullMQ v6 r
 - `getRateLimitTtl`
 - `removeRateLimitKey`
 
-`setGlobalRateLimit` requires `msg.max` and `msg.duration`; the documented `{ max, duration }` object in `msg.payload` is also accepted.
+Three settings limit the work. The Concurrency of a `bullmq run` node limits the jobs that one worker runs at the same time. A global concurrency (`setGlobalConcurrency` with `msg.concurrency`) limits the active jobs of the queue across all workers. A rate limit (`setGlobalRateLimit`, or the Limiter fields of `bullmq run`) limits the jobs that start in a time window. Guides: [concurrency](https://docs.bullmq.io/guide/workers/concurrency), [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency) and [rate limiting](https://docs.bullmq.io/guide/rate-limiting).
+
+If a `bullmq run` node also sets Limiter fields, BullMQ uses its Limiter Duration with the global maximum, so leave the Limiter fields blank when you use a global rate limit. `setGlobalRateLimit` requires `msg.max` and `msg.duration`; the documented `{ max, duration }` object in `msg.payload` is also accepted.
 
 ## Logs And Metrics
 

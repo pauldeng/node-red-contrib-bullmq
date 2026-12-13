@@ -99,6 +99,14 @@ Step and retry transitions. Each hands the job's lock token back to BullMQ, so t
 - `moveToWait`: requeues the job to be picked up again. This is BullMQ's manual-retry pattern.
 - `moveToDelayed`: delays the job by `msg.delay` milliseconds and resumes it later. Requires `msg.delay`.
 
+In manual mode, an active job that nothing settles before Ack Timeout fails the current attempt. BullMQ delivers the job again only if it has attempts left (see `attempts` and Max Started Attempts), so make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled, and BullMQ can start it again. Max Started Attempts stops a job that starts too many times. Send `moveToWait` to run the job again now, or `moveToDelayed` with `msg.delay` to run it again later. Guide: [BullMQ stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs).
+
+```js
+msg.cmd = "moveToDelayed";
+msg.delay = 60000; // run again in 1 minute
+return msg;
+```
+
 Together with `updateData` these implement BullMQ's process-step-jobs pattern: record the step, then requeue or delay the job, and resume at that step on its next activation. The lock token these need never appears in a Node-RED message.
 
 Cancellation actions (BullMQ v6 cooperative cancellation):
@@ -130,5 +138,32 @@ Input:
 - `msg.flowopts`: optional FlowProducer options, for a single tree.
 
 An array uses `FlowProducer.addBulk`, which atomically creates multiple independent root trees: every tree is added or none is. Use one flow tree when jobs are related by parent/child dependencies, even when that tree spans queues. `msg.flowopts` does not apply to an array, because `addBulk` takes no options argument; queue-level auto-removal is stamped onto each job's own `opts` instead, where anything the tree already sets wins. On Redis Cluster, omit each flow job's `prefix` to use the flow node's prefix throughout. If prefixes are set per job, they must contain the same hash tag, and each worker must use its queue's exact prefix. An empty array is an error.
+
+### When a child fails
+
+By default, a failed child keeps the parent in the waiting-children state. Set one option in the `opts` of the child to change this:
+
+- `failParentOnFailure: true`: the parent fails too. A worker of the parent queue must process the parent to record the failure, so a paused parent queue delays it. See [fail parent](https://docs.bullmq.io/guide/flows/fail-parent).
+- `ignoreDependencyOnFailure: true`: the parent runs when the other children are done. BullMQ keeps the failure of the child. See [ignore dependency](https://docs.bullmq.io/guide/flows/ignore-dependency).
+- `removeDependencyOnFailure: true`: the parent runs when the other children are done. BullMQ removes only the dependency. The failed child stays in its queue under its retention options. See [remove dependency](https://docs.bullmq.io/guide/flows/remove-dependency).
+
+Do not use `clean` or a Keep Failed count on a queue that holds flow jobs. BullMQ can then delete a parent, run it without a child's result, or leave it waiting for ever. Use one of the three options above to control what a failed child does.
+
+```js
+msg.payload = {
+  name: "parent-report",
+  queueName: "reports",
+  data: { payload: "parent" },
+  children: [
+    {
+      name: "child-report",
+      queueName: "reports",
+      data: { payload: "child" },
+      opts: { failParentOnFailure: true },
+    },
+  ],
+};
+return msg;
+```
 
 A child job in the tree that does not set `opts.jobId` gets a UUID as its job id (BullMQ v6 no longer assigns incremental numeric ids). Set `opts.jobId` on a child explicitly if the flow depends on a stable or predictable id.

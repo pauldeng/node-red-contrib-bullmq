@@ -6,6 +6,8 @@ OpenTelemetry traces for producer, consumer, and internal BullMQ operations (`ad
 
 Telemetry is off by default. With the master switch off, the word `telemetry` never reaches a BullMQ constructor and `bullmq-otel` is never required.
 
+Telemetry needs an OpenTelemetry SDK in the Node-RED process. See [BullMQ telemetry](https://docs.bullmq.io/guide/telemetry).
+
 ## Config Fields
 
 `bullmq-queue-server` has three telemetry fields:

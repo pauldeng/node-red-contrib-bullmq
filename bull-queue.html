@@ -454,9 +454,9 @@
     <li><b>CA</b> (Security tab): PEM certificate authority text for validating private backend certificates. Stored as a Node-RED credential.</li>
     <li><b>Client Cert</b> (Security tab): PEM client certificate for mutual TLS deployments. Stored as a Node-RED credential.</li>
     <li><b>Client Key</b> (Security tab): PEM client private key for mutual TLS deployments. Stored as a Node-RED credential.</li>
-    <li><b>Prefix</b> (Advanced tab): BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues may use different tags, but prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow.</li>
-    <li><b>Keep Completed</b> / <b>Keep Failed</b> (Advanced tab; labeled <b>Completed</b> and <b>Failed</b>): Queue-level auto-removal, applied as BullMQ <code>defaultJobOptions</code>. Each keeps that many of the newest jobs in the state and removes older ones. Leaving a field blank keeps every job, which is BullMQ's own default and grows backend storage without bound, so blank is only appropriate when something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For <code>bullmq flow</code>, per-queue <code>msg.flowopts.queuesOptions</code> defaults and then each job's <code>opts</code> take precedence.</li>
-    <li><b>Telemetry</b> (Advanced tab): Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances using <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency and must be installed separately (<code>npm install bullmq-otel</code>) before enabling this switch. This node does not start or configure an OpenTelemetry SDK or exporter; the host Node-RED process owns that (for example NODE_OPTIONS auto-instrumentation, or an SDK bootstrapped from Node-RED's <code>settings.js</code>). When no OpenTelemetry provider is registered, <code>bullmq-otel</code> simply no-ops rather than erroring.</li>
+    <li><b>Prefix</b> (Advanced tab): BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues may use different tags, but prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow. A hash tag is the part in braces. Redis puts all keys with the same tag on one cluster node. Example: <code>{bull}</code>. Guide: <a href="https://docs.bullmq.io/bull/patterns/redis-cluster" target="_blank" rel="noopener noreferrer">Redis Cluster</a>.</li>
+    <li><b>Keep Completed</b> / <b>Keep Failed</b> (Advanced tab; labeled <b>Completed</b> and <b>Failed</b>): Queue-level auto-removal, applied as BullMQ <code>defaultJobOptions</code>. Each keeps that many of the newest jobs in the state and removes older ones. Leaving a field blank keeps every job, which is BullMQ's own default and grows backend storage without bound, so blank is only appropriate when something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For <code>bullmq flow</code>, per-queue <code>msg.flowopts.queuesOptions</code> defaults and then each job's <code>opts</code> take precedence. To remove old jobs later, use the <code>clean</code> command of <code>bullmq cmd</code>. Guide: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a>.</li>
+    <li><b>Telemetry</b> (Advanced tab): Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances using <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency and must be installed separately (<code>npm install bullmq-otel</code>) before enabling this switch. This node does not start or configure an OpenTelemetry SDK or exporter; the host Node-RED process owns that (for example NODE_OPTIONS auto-instrumentation, or an SDK bootstrapped from Node-RED's <code>settings.js</code>). When no OpenTelemetry provider is registered, <code>bullmq-otel</code> simply no-ops rather than erroring. Install an OpenTelemetry SDK in the Node-RED process first. Guide: <a href="https://docs.bullmq.io/guide/telemetry" target="_blank" rel="noopener noreferrer">telemetry</a>.</li>
     <li><b>Service Name</b> (Advanced tab): Tracer and meter name reported to OpenTelemetry. Leave blank to use the <b>Queue</b> name.</li>
     <li><b>Metrics</b> (Advanced tab): Enables OpenTelemetry metrics in addition to tracing. A <code>MeterProvider</code> must be registered with the host process before this queue is first used, otherwise metrics are dropped. For metrics scraping without any OpenTelemetry stack, the <code>bullmq cmd</code> node's <code>msg.cmd</code> <code>exportPrometheusMetrics</code> is a zero-dependency alternative.</li>
   </ul>
@@ -518,7 +518,9 @@
   <p>Add a delayed, prioritized job:</p>
   <pre>msg.cmd = "add";
 msg.jobName = "email";
-msg.payload = { to: "user@example.com" };
+msg.payload = {
+  to: "user@example.com"
+};
 msg.jobopts = {
   delay: 10000,
   priority: 1,
@@ -528,39 +530,70 @@ return msg;</pre>
   <p>Add three one-off jobs that become eligible after 10, 20, and 30 seconds:</p>
   <pre>msg.cmd = "addBulk";
 msg.payload = [
-  { name: "delayed-1", data: { payload: "first" }, opts: { delay: 10000 } },
-  { name: "delayed-2", data: { payload: "second" }, opts: { delay: 20000 } },
-  { name: "delayed-3", data: { payload: "third" }, opts: { delay: 30000 } }
+  {
+    name: "delayed-1",
+    data: { payload: "1" },
+    opts: { delay: 10000 }
+  },
+  {
+    name: "delayed-2",
+    data: { payload: "2" },
+    opts: { delay: 20000 }
+  },
+  {
+    name: "delayed-3",
+    data: { payload: "3" },
+    opts: { delay: 30000 }
+  }
 ];
 return msg;</pre>
   <p>Add one job per deduplication id:</p>
   <pre>msg.cmd = "add";
 msg.jobName = "report";
-msg.payload = { customerId: "customer-42" };
+msg.payload = {
+  customerId: "customer-42"
+};
 msg.jobopts = {
-  deduplication: { id: "customer-42-report" }
+  deduplication: {
+    id: "customer-42-report"
+  }
 };
 return msg;</pre>
   <p>Debounce a job. Each new add with the same deduplication id moves the delayed job to a new run time. The job keeps its first id and data:</p>
   <pre>msg.cmd = "add";
 msg.jobName = "report";
-msg.payload = { customerId: "customer-42" };
+msg.payload = {
+  customerId: "customer-42"
+};
 msg.jobopts = {
   delay: 5000,
-  deduplication: { id: "customer-42-report", reschedule: true }
+  deduplication: {
+    id: "customer-42-report",
+    reschedule: true
+  }
 };
 return msg;</pre>
-  <p>Set a global rate limit of two jobs per second:</p>
-  <pre>msg.cmd = "setGlobalRateLimit";
-msg.payload = { max: 2, duration: 1000 };
+  <p>Set a global rate limit of two jobs per second. If a <code>bullmq run</code> node also sets Limiter fields, BullMQ uses its Limiter Duration with the global maximum, so leave the Limiter fields blank:</p>
+  <pre>msg.cmd =
+  "setGlobalRateLimit";
+msg.payload = {
+  max: 2,
+  duration: 1000
+};
 return msg;</pre>
   <p>Add or update a scheduler every minute:</p>
-  <pre>msg.cmd = "upsertJobScheduler";
-msg.schedulerId = "heartbeat-every-minute";
-msg.repeat = { pattern: "*/1 * * * *" };
+  <pre>msg.cmd =
+  "upsertJobScheduler";
+msg.schedulerId =
+  "heartbeat-every-minute";
+msg.repeat = {
+  pattern: "*/1 * * * *"
+};
 msg.template = {
   name: "heartbeat",
-  data: { payload: "scheduled heartbeat" }
+  data: {
+    payload: "heartbeat"
+  }
 };
 return msg;</pre>
   <p>Job Scheduler commands use the native BullMQ v6 fields: <code>msg.schedulerId</code>, <code>msg.repeat</code>, and <code>msg.template</code>. Set <code>msg.repeat.pattern</code> or <code>msg.repeat.every</code>. Do not set both. The Bull v4 fields <code>cron</code> and <code>utc</code> are rejected.</p>
@@ -568,14 +601,89 @@ return msg;</pre>
   <ul>
     <li><code>pattern</code>: A cron expression. Example: <code>{ pattern: "0 9 * * *" }</code>.</li>
     <li><code>every</code>: The time between jobs, in milliseconds. Example: <code>{ every: 5000 }</code>.</li>
-    <li><code>tz</code>: The IANA timezone of <code>pattern</code>. Example: <code>{ pattern: "0 9 * * *", tz: "Asia/Tokyo" }</code>.</li>
-    <li><code>startDate</code>: No job runs before this time. Use an ISO string or milliseconds. An upsert with the same <code>every</code> keeps the pending job's time. Example: <code>{ every: 60000, startDate: "2030-01-01T00:00:00Z" }</code>.</li>
-    <li><code>endDate</code>: The scheduler adds no new job after this time. A job that already waits still runs. It must be in the future. Example: <code>{ every: 60000, endDate: "2030-12-31T00:00:00Z" }</code>.</li>
+    <li><code>tz</code>: The IANA timezone of <code>pattern</code>. Example:<pre>{
+  pattern: "0 9 * * *",
+  tz: "Asia/Tokyo"
+}</pre></li>
+    <li><code>startDate</code>: No job runs before this time. Use an ISO string or milliseconds. An upsert with the same <code>every</code> keeps the pending job's time. Example:<pre>{
+  every: 60000,
+  startDate:
+    "2030-01-01T00:00:00Z"
+}</pre></li>
+    <li><code>endDate</code>: The scheduler adds no new job after this time. A job that already waits still runs. It must be in the future. Example:<pre>{
+  every: 60000,
+  endDate:
+    "2030-12-31T00:00:00Z"
+}</pre></li>
     <li><code>limit</code>: The maximum number of jobs. Example: <code>{ every: 5000, limit: 10 }</code>.</li>
-    <li><code>immediately</code>: Run the first job now. Use it with <code>pattern</code>. Do not combine it with <code>startDate</code>. Example: <code>{ pattern: "0 0 1 1 *", immediately: true }</code>.</li>
+    <li><code>immediately</code>: Run the first job now. Use it with <code>pattern</code>. Do not combine it with <code>startDate</code>. Example:<pre>{
+  pattern: "0 0 1 1 *",
+  immediately: true
+}</pre></li>
     <li><code>offset</code>: Shifts the <code>every</code> slots. Keep it below <code>every</code>. Without <code>startDate</code>, a positive <code>offset</code> makes the first job run at the first time after now that is a multiple of <code>every</code> plus <code>offset</code>. It has no effect on <code>pattern</code>. Example: <code>{ every: 10000, offset: 3000 }</code>.</li>
   </ul>
   <p>BullMQ v6 removed the <code>paused</code> job state, so <code>getJobCounts</code> no longer includes a <code>paused</code> key in its result.</p>
+
+  <h3>Cron patterns</h3>
+  <p>BullMQ reads <code>msg.repeat.pattern</code> with <a href="https://github.com/harrisiirak/cron-parser" target="_blank" rel="noopener noreferrer">cron-parser</a>. A pattern has 5 or 6 fields. A 6-field pattern starts with an optional seconds field. The order is second, minute, hour, day of month, month, day of week.</p>
+  <ul>
+    <li><code>*/10 * * * * *</code> is scheduled every 10 seconds.</li>
+    <li><code>0 30 9 * * 1-5</code> is scheduled at 09:30:00 on weekdays.</li>
+  </ul>
+  <p>Set <code>tz</code>. Without <code>tz</code>, the pattern uses the time zone of the Node-RED server. Quartz syntax is different. In cron-parser, <code>?</code> means the same as <code>*</code>, Monday is <code>1</code>, and Sunday is <code>0</code> or <code>7</code>. In Quartz, Sunday is <code>1</code>. Use day names (<code>MON-FRI</code>) to avoid the mistake. A Quartz year field does not work.</p>
+  <p>A time is a schedule, not a guarantee. BullMQ adds the next job when the current job starts. A busy worker can skip slots.</p>
+  <pre>msg.cmd =
+  "upsertJobScheduler";
+msg.schedulerId =
+  "weekday-report";
+msg.repeat = {
+  pattern: "0 30 9 * * 1-5",
+  tz: "UTC"
+};
+msg.template = {
+  name: "report",
+  data: { payload: "daily" }
+};
+return msg;</pre>
+  <p>To see the next run time, send <code>msg.cmd = "getJobScheduler"</code> with the same <code>msg.schedulerId</code>. The time is in <code>msg.payload.next</code>, in epoch milliseconds. The <a href="https://www.nodecron.com/cron-tester.html" target="_blank" rel="noopener noreferrer">nodecron tester</a> reads a 6-field expression (seconds first) back in plain English. It does not show run times. Guide: <a href="https://docs.bullmq.io/guide/job-schedulers/repeat-strategies" target="_blank" rel="noopener noreferrer">repeat strategies</a>.</p>
+
+  <h3>Retries</h3>
+  <p><code>attempts</code> is the total number of tries. <code>backoff</code> is the wait before each retry. A number gives a fixed wait in milliseconds. The backoff type <code>exponential</code> doubles the wait each time, as in the example. With <code>attempts: 3</code>, a failing job runs 3 times and fails after the third. A retry happens only when the job fails. A <code>bullmq run</code> node in Immediate mode completes the job when it sends the message. To retry a failed step later in the flow, use <b>Completion</b> <code>Manual acknowledgement</code> and wire the error path to a <code>bullmq job</code> node with <b>Action</b> <code>fail</code>. Wire the success path to a <code>bullmq job</code> node with <b>Action</b> <code>complete</code>, or the job times out and runs again. Guide: <a href="https://docs.bullmq.io/guide/retrying-failing-jobs" target="_blank" rel="noopener noreferrer">retrying failing jobs</a>.</p>
+  <pre>msg.cmd = "add";
+msg.payload = {
+  url: "https://example.com"
+};
+msg.jobopts = {
+  attempts: 3,
+  backoff: {
+    type: "exponential",
+    delay: 1000
+  }
+};
+return msg;</pre>
+
+  <h3>Priority</h3>
+  <p>A lower number runs first. <code>priority: 1</code> runs before <code>priority: 5</code>. A job without a priority (<code>0</code>) runs before all prioritized jobs. To change the priority of a waiting job, send <code>changePriority</code> with the id that <code>add</code> returned. Guide: <a href="https://docs.bullmq.io/guide/jobs/prioritized" target="_blank" rel="noopener noreferrer">prioritized jobs</a>.</p>
+  <pre>msg.cmd = "changePriority";
+msg.jobId = "&lt;id from add&gt;";
+msg.priority = 1;
+return msg;</pre>
+
+  <h3>Clean old jobs</h3>
+  <p><code>clean</code> removes old jobs in one state. <code>msg.grace</code> is the minimum age in milliseconds (default <code>0</code>). <code>msg.limit</code> is the number of jobs to remove (default <code>1000</code>). <code>0</code> means no limit. BullMQ removes jobs in batches of up to 10000. With a limit of 10000 or less, it removes at most <code>msg.limit</code> jobs. With a higher limit, it can remove more. <code>msg.state</code> is <code>completed</code> (default), <code>failed</code>, <code>delayed</code>, <code>prioritized</code>, <code>wait</code> (or <code>waiting</code>) or <code>active</code>. Do not use <code>paused</code>. Do not clean <code>active</code> on PostgreSQL. It counts <code>msg.grace</code> from the enqueue time, ignores the job lock, and can remove a job that a worker is running. Redis skips locked jobs. <code>msg.payload</code> holds the ids of the removed jobs. <code>clean</code> does not remove a job scheduler or its next job; use <code>removeJobScheduler</code>. Do not clean a queue that holds flow jobs: BullMQ can delete a parent, run it without a child's result, or remove child results that a parent still needs. <code>msg.payload</code> does not list these changes. Guides: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a> and <a href="https://docs.bullmq.io/guide/queues/removing-jobs" target="_blank" rel="noopener noreferrer">removing jobs</a>.</p>
+  <pre>msg.cmd = "clean";
+// older than 1 hour
+msg.grace = 3600000;
+msg.limit = 100;
+msg.state = "failed";
+return msg;</pre>
+
+  <h3>Concurrency and rate limits</h3>
+  <p>Three settings limit the work. The <b>Concurrency</b> of a <code>bullmq run</code> node limits the jobs that one worker runs at the same time. A global concurrency limits the active jobs of the queue across all workers. A rate limit limits the jobs that start in a time window. Guides: <a href="https://docs.bullmq.io/guide/workers/concurrency" target="_blank" rel="noopener noreferrer">concurrency</a>, <a href="https://docs.bullmq.io/guide/queues/global-concurrency" target="_blank" rel="noopener noreferrer">global concurrency</a> and <a href="https://docs.bullmq.io/guide/rate-limiting" target="_blank" rel="noopener noreferrer">rate limiting</a>.</p>
+  <pre>msg.cmd =
+  "setGlobalConcurrency";
+msg.concurrency = 5;
+return msg;</pre>
 </script>
 
 <script type="text/javascript">
@@ -702,6 +810,13 @@ return msg;</pre>
 
   <p>BullMQ v6 removed the <code>paused</code> job state: <code>job.getState()</code> never returns <code>"paused"</code>, so a job on a paused queue reports as <code>"waiting"</code>.</p>
   <p>Only jobs from a <b>Completion</b> <code>Manual acknowledgement</code> worker can be cancelled through <code>bullmq job</code>'s <code>cancelJob</code> and <code>cancelAllJobs</code> actions, since cancellation is scoped to <code>msg.bull.ackId</code>.</p>
+
+  <h3>Manual acknowledgement</h3>
+  <p>In manual mode, the job stays active until a <code>bullmq job</code> node settles it. If nothing settles it before <b>Ack Timeout</b>, the node fails the current attempt. BullMQ delivers the job again only if it has attempts left (see <code>attempts</code> and <b>Max Started Attempts</b>). Make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled, and BullMQ can start it again. <b>Max Started Attempts</b> stops a job that starts too many times. To give the job back, send <code>msg.cmd = "moveToWait"</code> (run again now) or <code>msg.cmd = "moveToDelayed"</code> with <code>msg.delay</code> in milliseconds (run again later) to a <code>bullmq job</code> node. Guide: <a href="https://docs.bullmq.io/guide/workers/stalled-jobs" target="_blank" rel="noopener noreferrer">stalled jobs</a>.</p>
+  <pre>msg.cmd = "moveToDelayed";
+// run again in 1 minute
+msg.delay = 60000;
+return msg;</pre>
 
   <h3>Example</h3>
   <p>For fire-and-forget processing, use <b>Completion</b> <code>Immediate</code> and wire the output to your processing flow.</p>
@@ -994,19 +1109,42 @@ return msg;</pre>
   <p>Use one tree for related parent/child jobs, including dependencies that span queues. Use an array only for independent root trees that must all be added or none added. On Redis Cluster, omit each flow job's <code>prefix</code> to use this node's prefix throughout. If prefixes are set per job, they must contain the same hash tag, and each worker must use its queue's exact prefix.</p>
 
   <h3>Example</h3>
-  <pre>msg.payload = {
+  <pre>const child = {
+  name: "child-report",
+  queueName: "reports",
+  data: { payload: "kid" }
+};
+msg.payload = {
   name: "parent-report",
   queueName: "reports",
   data: { payload: "parent" },
-  children: [
-    {
-      name: "child-report",
-      queueName: "reports",
-      data: { payload: "child" }
-    }
-  ]
+  children: [child]
 };
 return msg;</pre>
+  <h3>When a child fails</h3>
+  <p>By default, a failed child keeps the parent in the waiting-children state. Set one option in the <code>opts</code> of the child to change this:</p>
+  <ul>
+    <li><code>failParentOnFailure</code><br>The parent fails too. A worker of the parent queue must process the parent to record the failure. A paused parent queue delays it. Guide: <a href="https://docs.bullmq.io/guide/flows/fail-parent" target="_blank" rel="noopener noreferrer">fail parent</a>.</li>
+    <li><code>ignoreDependencyOnFailure</code><br>The parent runs when the other children are done. BullMQ keeps the failure of the child. Guide: <a href="https://docs.bullmq.io/guide/flows/ignore-dependency" target="_blank" rel="noopener noreferrer">ignore dependency</a>.</li>
+    <li><code>removeDependencyOnFailure</code><br>The parent runs when the other children are done. BullMQ removes only the dependency. The failed child stays in its queue under its retention options. Guide: <a href="https://docs.bullmq.io/guide/flows/remove-dependency" target="_blank" rel="noopener noreferrer">remove dependency</a>.</li>
+  </ul>
+  <p>Do not use <code>clean</code> or a <b>Keep Failed</b> count on a queue that holds flow jobs. BullMQ can then delete a parent, run it without a child's result, or leave it waiting for ever. Use one of the three options above to control what a failed child does.</p>
+  <pre>const child = {
+  name: "child-report",
+  queueName: "reports",
+  data: { payload: "kid" },
+  opts: {
+    failParentOnFailure: true
+  }
+};
+msg.payload = {
+  name: "parent-report",
+  queueName: "reports",
+  data: { payload: "parent" },
+  children: [child]
+};
+return msg;</pre>
+
   <p>The child jobs are processed before the parent job. A parent can read child results with a manual-mode <code>bullmq run</code> and a <code>bullmq job</code> action such as <code>getChildrenValues</code>.</p>
 </script>
 

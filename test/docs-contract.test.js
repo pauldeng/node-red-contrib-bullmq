@@ -188,6 +188,8 @@ test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
   assert.match(readme, /stopAndRemoveAllJobs/);
 });
 
+const flatten = (text) => text.replace(/\s+/g, " ");
+
 test("every supported msg.repeat field has one example in the help, the command docs and an example flow", () => {
   const fields = {
     pattern: '{ pattern: "0 9 * * *" }',
@@ -211,7 +213,8 @@ test("every supported msg.repeat field has one example in the help, the command 
     .join("\n");
   for (const [field, repeat] of Object.entries(fields)) {
     assert.ok(help.includes(`<code>${field}</code>`), `help names ${field}`);
-    assert.ok(help.includes(`<code>${repeat}</code>`), `help shows ${field}`);
+    // The help may break an example over several lines to fit a narrow sidebar.
+    assert.ok(flatten(help).includes(repeat), `help shows ${field}`);
     assert.ok(
       commands.includes(`| \`${field}\``),
       `COMMANDS.md names ${field}`,
@@ -261,7 +264,7 @@ test("the deduplication options and the debounce example are documented", () => 
     assert.match(text, /`replace: true` overrides (it|`reschedule`)/, name);
   }
   assert.ok(
-    help.includes(
+    flatten(help).includes(
       'deduplication: { id: "customer-42-report", reschedule: true }',
     ),
   );

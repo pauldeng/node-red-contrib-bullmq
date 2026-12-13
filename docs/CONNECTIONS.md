@@ -98,6 +98,8 @@ The shared TLS fields apply: enabling **TLS** builds the `ssl` object node-postg
 - No Cluster and no Sentinel. Those are Redis topologies; **Deployment** is hidden for PostgreSQL, and high availability is the database's own concern.
 - No key prefix. `prefix` is a Redis key-namespacing concept and is not sent, so the hash-tag rules below do not apply.
 - No raw client access, which is why shutdown differs — see the PostgreSQL step in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown).
+- `clean` with state `active` counts `msg.grace` from the enqueue time and ignores the job lock, so it can remove a job that a worker is running. Redis skips locked jobs. Do not clean `active` on PostgreSQL.
+- Numeric retention (a numeric Keep Failed, or a `removeOnFail` count) that evicts a failed flow child does not release its parent, which stays in waiting-children. Redis releases it. `removeOnFail: true` releases the parent on both backends.
 - Three operations in BullMQ 6.7.14's PostgreSQL adapter throw `operation '...' is not implemented yet`: `trimEvents`, `removeDeprecatedPriorityKey`, and `paginate` for anything other than a flow's `:dependencies` and `:processed` keys. None is on a path these nodes use today.
 - Event rows are never trimmed. The adapter's `publishEvent` ignores the `maxEvents` argument, so the events table grows for as long as the queue is used. Prune it out of band if a flow leans on `bullmq events`.
 - BullMQ's own PostgreSQL documentation reports lower job-processing throughput than Redis, with `addBulk` close to parity. Treat Redis as the faster backend for high job rates and PostgreSQL as the one that removes a second datastore from the deployment.
@@ -113,6 +115,8 @@ Use deployment `cluster` and provide startup nodes as a comma- or newline-separa
 Cluster auth and TLS are applied through ioredis `redisOptions`. The runtime always sets a DNS lookup passthrough for cluster discovery, including non-TLS deployments.
 
 The BullMQ prefix must contain a Redis hash tag. Untagged Cluster prefixes are rejected to prevent `CROSSSLOT` failures.
+
+A hash tag is the part of the prefix in braces. Redis puts all keys with the same tag on one cluster node. Guide: [BullMQ Redis Cluster](https://docs.bullmq.io/bull/patterns/redis-cluster).
 
 `{bull}` is the default. Independent queues may use different tagged prefixes — `{orders}`, `{emails}` — to spread load across cluster nodes. Prefixes used in one `bullmq flow` tree or `FlowProducer.addBulk` batch must instead contain the same Redis hash tag because BullMQ updates those queues atomically and all involved keys must share a slot. Exact prefixes may differ, such as `{flow}:orders` and `{flow}:emails`; each worker must use the exact prefix assigned to its queue in the flow.
 

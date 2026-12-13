@@ -202,6 +202,9 @@ function ackFlow(adapter, store, $, queueName) {
   );
 }
 
+// Large, so a retrying job stays delayed until the test promotes it.
+const BACKOFF_MS = 60000;
+
 // Every wait is armed before the request that triggers it.
 function ackHelpers(nr, $, inspector) {
   const nextActivation = async (jobId) =>
@@ -5497,6 +5500,241 @@ for (const adapter of ADAPTERS) {
       } finally {
         await nr.stop();
       }
+    },
+  );
+}
+
+// The examples of the help: each one runs on both backends at the documented time.
+for (const adapter of ADAPTERS) {
+  fullTest(
+    adapter,
+    "scheduler cron examples with a seconds field give the documented next time",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("sched-cron-docs");
+      const queueName = "sched-cron-docs";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        // A producer only: every job stays delayed, so the store holds each next time.
+        await nr.deploy(
+          schedulerFlow(adapter, store, $, queueName, { runs: [] }),
+        );
+        // A future startDate is the fixed reference: BullMQ computes `next` after it, so the
+        // expected time depends on the pattern alone and the test waits for no clock.
+        // 2031-03-03 is a Monday and 2031-03-07 is a Friday.
+        const at = (day, h, m, s) => Date.UTC(2031, 2, day, h, m, s);
+        const cases = [
+          ["every-10s", "*/10 * * * * *", at(3, 0, 0, 0), at(3, 0, 0, 10)],
+          [
+            "weekday-same-day",
+            "0 30 9 * * 1-5",
+            at(3, 0, 0, 0),
+            at(3, 9, 30, 0),
+          ],
+          // After 09:30 on Friday, the next weekday run is Monday.
+          [
+            "weekday-weekend",
+            "0 30 9 * * 1-5",
+            at(7, 10, 0, 0),
+            at(10, 9, 30, 0),
+          ],
+        ];
+        for (const [id, pattern, startDate, expected] of cases) {
+          await request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: id,
+            repeat: { pattern, tz: "UTC", startDate },
+            template: { name: "cron-doc", data: { payload: id } },
+          });
+          const stored = await storedScheduler(producer, id);
+          assert.equal(stored.pattern, pattern);
+          assert.equal(stored.next, expected, `${id} next ${stored.next}`);
+        }
+      });
+    },
+  );
+}
+
+// A failing child, and the three flow failure options of its opts, through bullmq flow.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "flow failure options fail the parent, ignore the failed child or remove it",
+    { timeout: 90000 },
+    async ({ store, nr }) => {
+      const $ = scope("flowfail");
+      const queueName = "flowfailcasts";
+      await withProducer(adapter, store, queueName, async (inspector) => {
+        await nr.deploy(
+          flow(
+            ackFlow(adapter, store, $, queueName).slice(1),
+            through($, "flow", { type: "bullmq flow", queue: $("queue") }),
+          ),
+        );
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await adapter.eventsObserver(store),
+          queue: queueName,
+        });
+        const ack = ackHelpers(nr, $, inspector);
+        // The fail action sends no reply, so there is no request to wait on.
+        const failJob = (active, error) =>
+          nr.send($("job-in"), { ...active, cmd: "fail", error });
+        // Adds parent and child, fails the child, and returns what the parent does next.
+        const failChild = async (prefix, childOpts, parentNext) => {
+          const parent = `${prefix}-parent`;
+          const child = `${prefix}-child`;
+          const [active] = await Promise.all([
+            ack.nextActivation(child),
+            request(nr, $, "flow", {
+              payload: {
+                name: "parent",
+                queueName,
+                data: { payload: "parent" },
+                opts: {
+                  jobId: parent,
+                  removeOnComplete: false,
+                  removeOnFail: false,
+                },
+                children: [
+                  {
+                    name: "child",
+                    queueName,
+                    data: { payload: "child" },
+                    opts: { jobId: child, removeOnFail: false, ...childOpts },
+                  },
+                ],
+              },
+            }),
+          ]);
+          const [next] = await Promise.all([
+            parentNext(parent),
+            failJob(active, "child failed"),
+          ]);
+          assert.equal(await ack.state(child), "failed");
+          return { parent, next };
+        };
+        const counts = async (parent) =>
+          plain(await (await inspector.getJob(parent)).getDependenciesCount());
+
+        // failParentOnFailure: the parent fails with the child.
+        let run = await failChild(
+          "fail",
+          { failParentOnFailure: true },
+          (parent) => ack.finished(parent, "failed"),
+        );
+        assert.equal(await ack.state(run.parent), "failed");
+
+        // ignoreDependencyOnFailure: the parent runs and completes; the child is ignored.
+        run = await failChild(
+          "ignore",
+          { ignoreDependencyOnFailure: true },
+          (parent) => ack.nextActivation(parent),
+        );
+        await ack.complete(run.next, run.parent);
+        assert.deepEqual(await counts(run.parent), {
+          processed: 0,
+          unprocessed: 0,
+          ignored: 1,
+          failed: 0,
+        });
+
+        // removeDependencyOnFailure: the parent completes; the child leaves its dependencies.
+        run = await failChild(
+          "remove",
+          { removeDependencyOnFailure: true },
+          (parent) => ack.nextActivation(parent),
+        );
+        await ack.complete(run.next, run.parent);
+        assert.deepEqual(await counts(run.parent), {
+          processed: 0,
+          unprocessed: 0,
+          ignored: 0,
+          failed: 0,
+        });
+      });
+    },
+  );
+
+  fullTest(
+    adapter,
+    "exponential backoff with attempts 3 retries a failing job twice before it fails",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("retry3");
+      const queueName = "retry3casts";
+      await withProducer(adapter, store, queueName, async (inspector) => {
+        await nr.deploy(ackFlow(adapter, store, $, queueName));
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await adapter.eventsObserver(store),
+          queue: queueName,
+        });
+        const ack = ackHelpers(nr, $, inspector);
+        // The fail action sends no reply, so there is no request to wait on.
+        const failJob = (active, error) =>
+          nr.send($("job-in"), { ...active, cmd: "fail", error });
+        const id = "retry-me";
+        let [active] = await Promise.all([
+          ack.nextActivation(id),
+          request(nr, $, "cmd", {
+            cmd: "add",
+            payload: "x",
+            jobopts: {
+              jobId: id,
+              attempts: 3,
+              backoff: { type: "exponential", delay: BACKOFF_MS },
+              removeOnFail: false,
+            },
+          }),
+        ]);
+        const delays = [];
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          // The store counts each failed attempt and each start.
+          const { opts, attemptsMade, attemptsStarted } =
+            await inspector.getJob(id);
+          assert.deepEqual(plain(opts.backoff), {
+            type: "exponential",
+            delay: BACKOFF_MS,
+          });
+          assert.equal(attemptsMade, attempt - 1);
+          assert.equal(attemptsStarted, attempt);
+          // The first two failures retry: BullMQ moves the job to delayed and stores the delay
+          // it chose. The base delay is large, so the job stays delayed while the test reads
+          // that delay, then the test promotes it. The third failure is final: BullMQ emits
+          // "failed" only then.
+          if (attempt < 3) {
+            await Promise.all([
+              nr.waitFor(
+                "debug",
+                (d) =>
+                  d.id === $("events-out") &&
+                  d.msg.topic === "delayed" &&
+                  String(d.msg.payload.jobId) === id,
+                { ms: 10000, after: nr.mark() },
+              ),
+              failJob(active, `attempt ${attempt}`),
+            ]);
+            const delayed = await inspector.getJob(id);
+            assert.equal(await delayed.getState(), "delayed");
+            delays.push(Number(delayed.delay));
+            const [next] = await Promise.all([
+              ack.nextActivation(id),
+              delayed.promote(),
+            ]);
+            active = next.data?.msg ?? next;
+          } else {
+            await Promise.all([
+              ack.finished(id, "failed"),
+              failJob(active, `attempt ${attempt}`),
+            ]);
+          }
+        }
+        // Exponential: the first retry waits the base delay, the second waits double. A fixed
+        // backoff would store the same delay twice.
+        assert.deepEqual(delays, [BACKOFF_MS, 2 * BACKOFF_MS]);
+        const final = await inspector.getJob(id);
+        assert.equal(await final.getState(), "failed");
+        assert.equal(final.attemptsMade, 3);
+        assert.equal(final.attemptsStarted, 3);
+      });
     },
   );
 }

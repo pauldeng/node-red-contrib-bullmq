@@ -54,6 +54,7 @@ Native BullMQ v6 Job Scheduler commands for the `basecasts` queue.
 
 - `scheduler: upsert basecasts job` sends `upsertJobScheduler` with `msg.schedulerId`, `msg.repeat.pattern`, `msg.repeat.tz`, and `msg.template`.
 - `scheduler: upsert with timezone` demonstrates an IANA timezone in `msg.repeat.tz`.
+- Two cron patterns to try: `*/10 * * * * *` is scheduled every 10 seconds, and `0 30 9 * * 1-5` is scheduled at 09:30:00 on weekdays. A time is a schedule, not a guarantee: BullMQ adds the next job when the current job starts, so a busy worker can skip slots. BullMQ reads patterns with [cron-parser](https://github.com/harrisiirak/cron-parser). The [nodecron tester](https://www.nodecron.com/cron-tester.html) reads a 6-field expression back in plain English. A 6-field pattern starts with an optional seconds field. Quartz day numbers differ: Sunday is `1` in Quartz, so use `MON-FRI` instead of numbers. Guide: [BullMQ repeat strategies](https://docs.bullmq.io/guide/job-schedulers/repeat-strategies).
 - `scheduler: getJobSchedulers` lists Job Schedulers.
 - `scheduler: getJobSchedulersCount` counts Job Schedulers.
 - `scheduler: getJobScheduler` reads the exact scheduler id from `msg.payload` into `msg.schedulerId`.

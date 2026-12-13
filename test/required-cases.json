@@ -58,7 +58,9 @@
     "redis UI: run in manual mode completes a job through bullmq job",
     "postgres UI: run in manual mode completes a job through bullmq job",
     "redis: a default config node gives no old-schema warning",
-    "postgres: a default config node gives no old-schema warning"
+    "postgres: a default config node gives no old-schema warning",
+    "redis: flow failure options fail the parent, ignore the failed child or remove it",
+    "postgres: flow failure options fail the parent, ignore the failed child or remove it"
   ],
   "full": [
     "redis: scheduler endDate stops the series",
@@ -121,7 +123,11 @@
     "postgres UI: Export of the deployed flow contains the config node and omits the password",
     "postgres UI: migrations off on a fresh custom schema shows the failure status",
     "postgres UI: migrations off on a schema at 0004 warns in the debug sidebar",
-    "postgres UI: turning Migrations on once migrates the schema from the editor"
+    "postgres UI: turning Migrations on once migrates the schema from the editor",
+    "redis: scheduler cron examples with a seconds field give the documented next time",
+    "redis: exponential backoff with attempts 3 retries a failing job twice before it fails",
+    "postgres: scheduler cron examples with a seconds field give the documented next time",
+    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails"
   ],
   "deployments": [
     "single-noauth",
