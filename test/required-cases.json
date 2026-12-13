@@ -60,7 +60,11 @@
     "redis: a default config node gives no old-schema warning",
     "postgres: a default config node gives no old-schema warning",
     "redis: flow failure options fail the parent, ignore the failed child or remove it",
-    "postgres: flow failure options fail the parent, ignore the failed child or remove it"
+    "postgres: flow failure options fail the parent, ignore the failed child or remove it",
+    "redis UI: scheduler upsert delivers successive jobs with the template data",
+    "postgres UI: scheduler upsert delivers successive jobs with the template data",
+    "redis UI: a delayed add holds the job until it is promoted",
+    "postgres UI: a delayed add holds the job until it is promoted"
   ],
   "full": [
     "redis: scheduler endDate stops the series",
@@ -127,7 +131,29 @@
     "redis: scheduler cron examples with a seconds field give the documented next time",
     "redis: exponential backoff with attempts 3 retries a failing job twice before it fails",
     "postgres: scheduler cron examples with a seconds field give the documented next time",
-    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails"
+    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails",
+    "redis UI: scheduler limit stops the series and getJobScheduler shows the iteration count",
+    "postgres UI: scheduler limit stops the series and getJobScheduler shows the iteration count",
+    "redis UI: a second upsert changes the data and the next delivery shows it",
+    "postgres UI: a second upsert changes the data and the next delivery shows it",
+    "redis UI: getJobSchedulers lists the schedulers",
+    "postgres UI: getJobSchedulers lists the schedulers",
+    "redis UI: removeJobScheduler stops the deliveries",
+    "postgres UI: removeJobScheduler stops the deliveries",
+    "redis UI: a cron pattern with tz shows the expected next time",
+    "postgres UI: a cron pattern with tz shows the expected next time",
+    "redis UI: a redeploy from the editor keeps the scheduler running",
+    "postgres UI: a redeploy from the editor keeps the scheduler running",
+    "redis UI: an invalid repeat reaches a Catch node with the error message and source",
+    "postgres UI: an invalid repeat reaches a Catch node with the error message and source",
+    "redis UI: changeDelay and promoteJob release a delayed job early",
+    "postgres UI: changeDelay and promoteJob release a delayed job early",
+    "redis UI: getDelayedCount counts with and without a timestamp",
+    "postgres UI: getDelayedCount counts with and without a timestamp",
+    "redis UI: deduplication reschedule pushes a delayed job later",
+    "postgres UI: deduplication reschedule pushes a delayed job later",
+    "redis UI: moveToDelayed in manual mode delays the job and redelivers it",
+    "postgres UI: moveToDelayed in manual mode delays the job and redelivers it"
   ],
   "deployments": [
     "single-noauth",
