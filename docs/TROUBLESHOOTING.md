@@ -15,9 +15,9 @@ Use a BullMQ prefix with a Redis Cluster hash tag, such as `{bull}`. This keeps 
 
 MemoryDB is a Cluster deployment and normally requires TLS from an EC2/VPC client that can reach the endpoint. Use Cluster mode, TLS, ACL username/password, and a reachable VPC network path.
 
-## `Cannot find module 'pg'`
+## `The PostgreSQL backend could not load the optional 'pg' package`
 
-The PostgreSQL backend needs the optional peer dependency: `npm install pg` in the Node-RED user directory, then redeploy. BullMQ loads `pg` while constructing the queue, so this is reported on first use rather than at load, once per config node.
+BullMQ could not load the `pg` driver. The driver is installed with this package, so a missing driver means that the package install is damaged: reinstall the package in the Node-RED user directory, then redeploy. The error also occurs when the environment variable `NODE_PG_FORCE_NATIVE` is set. That setting makes `pg` load the optional `pg-native` module, which this package does not install. Remove the variable from the Node-RED environment, or install `pg-native`, then restart Node-RED.
 
 ## `PostgreSQL schema "bullmq" is not initialized`
 

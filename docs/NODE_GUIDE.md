@@ -17,7 +17,7 @@ An environment variable can set TLS, Verify TLS, Sentinel TLS, Migrations, Telem
 `backend` selects where BullMQ stores the queue. Absent or blank means `redis`, so a flow saved before the field existed keeps working unchanged.
 
 - `redis`: the deployment modes, key prefix, and Redis database number below.
-- `postgres`: `database`, `schema`, `max` (pool size), and `migrate` instead. Needs the optional peer dependency `pg` installed. See [CONNECTIONS.md](CONNECTIONS.md#postgresql).
+- `postgres`: `database`, `schema`, `max` (pool size), and `migrate` instead. The `pg` driver is installed with the package. See [CONNECTIONS.md](CONNECTIONS.md#postgresql).
 
 Deployment modes (Redis only; hidden for `postgres`):
 

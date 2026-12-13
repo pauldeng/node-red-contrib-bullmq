@@ -457,7 +457,7 @@ test("examples include a PostgreSQL backend flow", () => {
     );
   }
   assert.match(readme, /postgres_backend\.json/);
-  assert.match(readme, /npm install pg/);
+  assert.doesNotMatch(readme, /npm install pg/);
 });
 
 // K3: a contract on repository docs and example flows, not runtime logic.

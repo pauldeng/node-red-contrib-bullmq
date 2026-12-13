@@ -29,17 +29,14 @@
   },
   "dependencies": {
     "bullmq": "6.7.14",
-    "ioredis": "6.1.1"
+    "ioredis": "6.1.1",
+    "pg": "8.23.1"
   },
   "peerDependencies": {
-    "bullmq-otel": ">=2.0.0",
-    "pg": ">=8.0.0"
+    "bullmq-otel": ">=2.0.0"
   },
   "peerDependenciesMeta": {
     "bullmq-otel": {
-      "optional": true
-    },
-    "pg": {
       "optional": true
     }
   },
@@ -85,7 +82,6 @@
     "c8": "12.0.0",
     "markdownlint-cli2": "0.24.2",
     "node-red": "5.0.10",
-    "pg": "8.23.1",
     "prettier": "3.10.2"
   }
 }

@@ -421,7 +421,7 @@
 
 <script type="text/html" data-help-name="bullmq-queue-server">
   <p>Configures the BullMQ queue name and the backend connection shared by the BullMQ nodes. BullMQ v6 can store queues in either Redis or PostgreSQL; pick one per config node with <b>Backend</b>.</p>
-  <p>PostgreSQL requires the <code>pg</code> package, which is an optional peer dependency and must be installed separately (<code>npm install pg</code>). It is reported once per config node on first use, not at load.</p>
+  <p>The <code>pg</code> driver is installed with this package. Do not install it separately.</p>
   <p>API reference: <a href="https://docs.bullmq.io/api/classes/v6.Queue.html" target="_blank" rel="noopener noreferrer">Queue</a> and <a href="https://docs.bullmq.io/api/interfaces/v6.QueueOptions.html" target="_blank" rel="noopener noreferrer">QueueOptions</a>.</p>
 
   <h3>Tabs</h3>
@@ -431,7 +431,7 @@
   <h3>Options</h3>
   <ul>
     <li><b>Queue</b> (Connection tab): BullMQ queue name. All producer, worker, event, and flow nodes that select this config use this queue name unless a BullMQ flow child specifies another <code>queueName</code>.</li>
-    <li><b>Backend</b> (Connection tab): Where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options and needs <code>pg</code> installed.</li>
+    <li><b>Backend</b> (Connection tab): Where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options. The <code>pg</code> driver is installed with this package.</li>
     <li><b>Deployment</b> (Connection tab): Redis topology. Use <code>Standalone Redis</code> for one Redis endpoint, <code>Redis Cluster / AWS MemoryDB</code> for cluster-compatible endpoints, or <code>Redis Sentinel</code> for Sentinel discovery.</li>
     <li><b>Host</b> (Connection tab): Standalone Redis host, or the PostgreSQL server host name or IP address.</li>
     <li><b>Port</b> (Connection tab): Standalone Redis port, or the PostgreSQL port. The defaults are <code>6379</code> for Redis and <code>5432</code> for PostgreSQL. While the dialog is open, switching <b>Backend</b> preserves a separate value for each backend so a custom port is never overwritten.</li>

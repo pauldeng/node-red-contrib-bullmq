@@ -31,7 +31,7 @@ The same add/run flow on the PostgreSQL backend, for the `pgcasts` queue. It exi
 
 - The config node sets `backend` to `postgres` with `database`, `username`, `schema`, `max` and `migrate`, and leaves the Redis-only fields (`deployment`, `db`, `clusterNodes`, `sentinels`, `prefix`) empty so switching the selector back to Redis needs no cleanup.
 - `add order job` and `handle order` use exactly the same `msg.cmd`, job options and worker message shape as the Redis examples. Nothing in a producer or worker flow is backend-specific.
-- Install `pg` first (`npm install pg`). It is an optional peer dependency, so a missing install is reported on first use with the command to run.
+- The `pg` driver is installed with the package. You do not install it separately.
 - Set the password on the config node before deploying; a shipped flow carries no credential.
 
 ## `scheduled_notifications.json`

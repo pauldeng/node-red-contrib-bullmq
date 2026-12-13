@@ -15,7 +15,7 @@ used here only for the one-time first publish.)
 2. Confirm the GitHub repository is `https://github.com/pauldeng/node-red-contrib-bullmq`.
 3. Confirm BullMQ is pinned to exactly `6.7.14`.
 4. Confirm no examples, docs, fixtures, or logs contain Redis, Sentinel, MemoryDB, or PostgreSQL secrets. A shipped example flow carries no password, CA, or client key at all.
-5. Confirm `pg` is declared only as an optional peer dependency, never a dependency: it must stay uninstalled for Redis-only users.
+5. Confirm `pg` is an exact-pinned dependency, like `bullmq` and `ioredis`, and is not a peer dependency.
 6. Update `CHANGELOG.md` for the new version.
 7. For a major version bump, confirm `CHANGELOG.md` names every breaking change and `docs/MIGRATION.md` covers the upgrade path before tagging.
 
@@ -30,6 +30,14 @@ npm run validate                          # Node-RED scorecard preflight (node-r
 npm audit --omit=dev --audit-level=moderate
 npm pack --dry-run                        # confirm the tarball is clean
 ```
+
+Confirm that BullMQ resolves `pg` from its own location in a packed install. BullMQ loads `pg` with its own `require`, so this is the check that matters:
+
+```sh
+d=$(mktemp -d) && t=$(npm pack --silent --pack-destination "$d") && (cd "$d" && npm init -y >/dev/null && npm install --ignore-scripts "./$t" >/dev/null && node -e "const p=require('path'),r=require.resolve,o=p.dirname(r('@pauldeng/node-red-contrib-bullmq/package.json')),b=p.dirname(r('bullmq/package.json',{paths:[o]}));console.log(require(r('pg/package.json',{paths:[b]})).version)")
+```
+
+The command must print `8.23.1`.
 
 For deployment changes, also run the Docker matrix, which covers the Redis
 topologies plus the `postgres-plain` and `postgres-tls` fixtures:

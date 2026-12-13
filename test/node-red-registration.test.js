@@ -266,7 +266,7 @@ function buildConfigNode(RED, config) {
   return node;
 }
 
-// Keep (K2): categories (version mismatch, unsupported server, missing pg) that the pinned PostgreSQL container and installed pg cannot produce.
+// Keep (K2): categories (version mismatch, unsupported server) that the pinned PostgreSQL container cannot produce.
 test("each backend failure category gets its own actionable message", () => {
   const errors = [];
   const RED = createRED({ error: (err) => errors.push(String(err)) });
@@ -277,15 +277,9 @@ test("each backend failure category gets its own actionable message", () => {
   node.reportBackendFailure(
     new UnsupportedPostgresVersionError("12.3", MINIMUM_POSTGRES_VERSION),
   );
-  node.reportBackendFailure(
-    new Error(
-      "The PostgreSQL backend could not load the optional 'pg' package. " +
-        "Install it with `npm install pg`.",
-    ),
-  );
   node.reportBackendFailure(new Error("connect ECONNREFUSED"));
 
-  assert.equal(errors.length, 5, "every category must report");
+  assert.equal(errors.length, 4, "every category must report");
   assert.match(
     errors[0],
     /not initialized.*"migrate" property/s,
@@ -306,11 +300,6 @@ test("each backend failure category gets its own actionable message", () => {
   );
   assert.match(
     errors[3],
-    /npm install pg/,
-    "a missing pg module must say how to fix it",
-  );
-  assert.match(
-    errors[4],
     /^BullMQ backend is unavailable: connect ECONNREFUSED$/,
     "an unrecognized failure keeps today's generic message",
   );
@@ -358,7 +347,7 @@ test("a config node's backend failure latch clears on close, so a later deploy r
 // -> quoteSchemaName / loadPgModule), all before any resource exists. An
 // invalid schema name is the one construction failure this suite can force
 // for real, with no live database and no mocking of BullMQ's own module
-// loading, so it stands in for "pg missing" too: both throw out of `new
+// loading, so it stands for any construction failure: it throws out of `new
 // Queue/Worker/QueueEvents/FlowProducer(...)` itself.
 // Keep (K2): a synchronous construction failure (plan row); a live store cannot force it.
 test("getQueue reports once and returns null on a synchronous postgres construction failure", () => {

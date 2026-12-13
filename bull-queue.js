@@ -365,12 +365,6 @@ function describeBackendFailure(err) {
       message: `${message} BullMQ's PostgreSQL backend requires server version ${MINIMUM_POSTGRES_VERSION} or newer (${RECOMMENDED_POSTGRES_VERSION}+ recommended).`,
     };
   }
-  // BullMQ lazily requires the optional `pg` package and, when it cannot be
-  // resolved, throws its own actionable error rather than a raw
-  // MODULE_NOT_FOUND -- reuse that message instead of wrapping it again.
-  if (message.includes("npm install pg")) {
-    return { category: "pg-missing", message };
-  }
   return {
     category: "generic",
     message: `BullMQ backend is unavailable: ${message}`,

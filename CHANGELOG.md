@@ -4,6 +4,7 @@ All notable changes to this package are documented here.
 
 ## Unreleased
 
+- `pg` is now a dependency, pinned exactly to 8.23.1, and is installed with this package. It is no longer an optional peer dependency. A separately installed `pg` can be removed. `bullmq-otel` stays an optional peer dependency. The node no longer has a separate "pg is not installed" failure category. If BullMQ cannot load the driver (for example, `NODE_PG_FORCE_NATIVE` is set and `pg-native` is not installed), the node reports BullMQ's own error; see docs/TROUBLESHOOTING.md.
 - Upgraded to ioredis 6.1.1 (from 5.11.1), pinned exactly. ioredis 6 uses RESP3 by default; the package does not set `protocol`. Redis 5 falls back to RESP2. ioredis 6 also changes the defaults `keepAlive` (0 to 30000 ms) and `maintNotifications` (now `"auto"` on standalone and Sentinel connections; ioredis 6.1.1 disables it on Cluster data connections), and Sentinel connections now use the protocol. See docs/CONNECTIONS.md.
 
 ## 3.0.0 - 2026-12-13

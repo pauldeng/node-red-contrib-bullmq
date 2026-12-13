@@ -25,6 +25,9 @@ function helpBlock(type) {
 // K3: the help text is a repository file; a contract that every field and link stays documented.
 test("help documents every config node field", () => {
   const help = helpBlock("bullmq-queue-server");
+  // pg ships with the package: the help must not tell users to install it.
+  assert.ok(help.includes("driver is installed with this package"));
+  assert.doesNotMatch(help, /needs <code>pg<\/code> installed|npm install pg/);
   for (const text of [
     "Queue",
     "Backend",
@@ -35,7 +38,6 @@ test("help documents every config node field", () => {
     "Schema",
     "Pool Max",
     "Migrations",
-    "npm install pg",
     "Cluster Nodes",
     "Sentinels",
     "Master",

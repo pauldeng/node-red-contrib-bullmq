@@ -26,7 +26,7 @@ Repository: <https://github.com/pauldeng/node-red-contrib-bullmq>
 - Node-RED 5.x
 - Node.js 24+
 - BullMQ 6.7.14
-- One backend per queue config: Redis, or PostgreSQL 13+ (14+ recommended) with the optional peer dependency `pg` installed
+- One backend per queue config: Redis, or PostgreSQL 13+ (14+ recommended) (the `pg` driver is installed with this package)
 
 For the Redis backend:
 
@@ -67,7 +67,7 @@ Independent queues may use different hash tags to spread load. Prefixes used in 
 
 ### PostgreSQL
 
-Host, port, database, username, password, plus a schema (`bullmq` by default), a connection pool size, and a migrations switch that creates and updates BullMQ's schema on connect. Install `pg` first (`npm install pg`); it is an optional peer dependency, and a missing install is reported once per config node on first use rather than at load.
+Host, port, database, username, password, plus a schema (`bullmq` by default), a connection pool size, and a migrations switch that creates and updates BullMQ's schema on connect. The `pg` driver is installed with this package.
 
 There is no Cluster or Sentinel topology, and no key prefix — both are Redis concepts. Budget the server's `max_connections` across every pool, and note that PostgreSQL event rows are never trimmed. Full details, including what PostgreSQL does not have, are in [docs/CONNECTIONS.md](docs/CONNECTIONS.md#postgresql).
 

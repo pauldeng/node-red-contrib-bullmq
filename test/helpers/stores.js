@@ -209,8 +209,6 @@ async function buildSchemaAt(client, schema, upTo) {
 }
 
 function postgresClient(postgres) {
-  // Required lazily: pg is an optional peer dependency, and the Redis half of
-  // a parameterized suite must not need it installed.
   const { Client: PgClient } = require("pg");
   return new PgClient({
     host: "127.0.0.1",
@@ -543,11 +541,6 @@ const POSTGRES_ADAPTER = {
   unavailable() {
     if (!dockerAvailable()) {
       return "Docker is not available, and the PostgreSQL fixture is a container";
-    }
-    try {
-      require.resolve("pg");
-    } catch {
-      return "the optional peer dependency pg is not installed";
     }
     return undefined;
   },

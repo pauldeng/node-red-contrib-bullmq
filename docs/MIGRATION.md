@@ -68,6 +68,10 @@ Use `pattern`, not `cron`, and `tz`, not `utc`.
 - Flow children without an explicit `opts.jobId` receive UUIDs rather than incremental numeric ids.
 - The default event filter includes `retries-exhausted`.
 
+## The `pg` Driver (3.0.0)
+
+Package 3.0.0 installs `pg` (exact version 8.23.1) with the package. You do not install it separately. If you installed `pg` yourself in the Node-RED user directory, you can remove it.
+
 ## PostgreSQL Schema (3.0.0)
 
 Package 3.0.0 uses BullMQ 6.7.14. With **Migrations** on, the first connection updates the schema. With **Migrations** off, apply all BullMQ 6.7.14 migrations as part of the upgrade, before you deploy package 3.0.0. BullMQ accepts the older schema without an error, but existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and migration 0006 adds `deduplication.reschedule`. If you do not, each node that connects to an older schema writes a warning that names the schema, the latest applied migration, and the latest shipped migration. Do the steps in [docs/CONNECTIONS.md](CONNECTIONS.md#migrations) to stop it.

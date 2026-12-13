@@ -82,24 +82,21 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
 
   assert.equal(packageJson.devDependencies?.["@playwright/test"], "1.66.0");
 
-  // Optional peers: declared so the version contract is visible, optional so a
-  // Redis-only install pulls neither, and pinned as devDependencies so the
-  // tests actually exercise the enabled paths.
-  for (const peer of ["bullmq-otel", "pg"]) {
-    assert.equal(
-      typeof packageJson.peerDependencies?.[peer],
-      "string",
-      `${peer} must declare a peer range`,
-    );
-    assert.equal(
-      packageJson.peerDependenciesMeta?.[peer]?.optional,
-      true,
-      `${peer} must be an optional peer`,
-    );
-    assert.equal(packageJson.dependencies?.[peer], undefined);
-  }
-  assert.equal(packageJson.peerDependencies?.pg, ">=8.0.0");
-  assert.equal(packageJson.devDependencies?.pg, "8.23.1");
+  // bullmq-otel is the only optional peer: optional so a Redis-only install
+  // does not pull it, and pinned as a devDependency so tests exercise it.
+  assert.equal(typeof packageJson.peerDependencies?.["bullmq-otel"], "string");
+  assert.equal(
+    packageJson.peerDependenciesMeta?.["bullmq-otel"]?.optional,
+    true,
+  );
+  assert.equal(packageJson.dependencies?.["bullmq-otel"], undefined);
+  // pg ships with the package, exact-pinned like bullmq and ioredis.
+  assert.equal(packageJson.dependencies?.pg, "8.23.1");
+  assert.equal(packageJson.peerDependencies?.pg, undefined);
+  assert.equal(packageJson.peerDependenciesMeta?.pg, undefined);
+  assert.equal(packageJson.devDependencies?.pg, undefined);
+  assert.equal(packageLock.packages?.["node_modules/pg"]?.version, "8.23.1");
+  assert.equal(packageLock.packages?.["node_modules/pg"]?.dev, undefined);
   assert.equal(packageJson.devDependencies?.["node-red"], "5.0.10");
   assert.equal(packageJson.devDependencies?.prettier, "3.10.2");
   // test/helpers/otel-recorder.js imports it directly in the Node-RED child.
