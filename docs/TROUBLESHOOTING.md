@@ -11,6 +11,28 @@
 
 Use a BullMQ prefix with a Redis Cluster hash tag, such as `{bull}`. This keeps BullMQ queue keys in the same slot for atomic operations.
 
+## Producer Commands Wait Or Keep Failing
+
+These are known limits. Version 2.0.0 has the same behavior.
+
+- **A command never completes.** A Redis server accepts the TCP connection but does not answer, for example a hung server or a network path that drops packets. A `bullmq cmd` or `bullmq flow` command then waits with no time limit. A Redis server that is down (connection refused) is different: the command fails in about 1 second. Find and repair the server or the network path.
+- **A Redis Cluster command never completes at startup.** The Cluster seed nodes accept the TCP connection but do not answer, so ioredis cannot find the cluster. Commands wait until ioredis finds the cluster.
+- **Commands keep failing with `MaxRetriesPerRequestError` after Redis is up again.** Node-RED deployed the flow while Redis was down, and Redis came up after BullMQ's startup check had failed (the first reconnect fails after about 1 second). BullMQ keeps the failed result of that check, so each `bullmq cmd` and `bullmq flow` command fails until its queue is created again. Workers and events nodes recover by themselves. To recover, do a full deploy (Deploy menu, "Full"), use **Restart Flows** when the editor has no pending changes, or restart Node-RED. A deploy of modified nodes only can keep the old queue. To prevent it, start Redis before Node-RED. With Docker Compose, use `depends_on` with `condition: service_healthy` and a Redis health check:
+
+  ```yaml
+  services:
+    redis:
+      image: redis:8-alpine
+      healthcheck:
+        test: ["CMD", "redis-cli", "-e", "ping"]
+        interval: 2s
+    node-red:
+      image: nodered/node-red
+      depends_on:
+        redis:
+          condition: service_healthy
+  ```
+
 ## MemoryDB Connection Hangs
 
 MemoryDB is a Cluster deployment and normally requires TLS from an EC2/VPC client that can reach the endpoint. Use Cluster mode, TLS, ACL username/password, and a reachable VPC network path.

@@ -6,7 +6,7 @@ BullMQ v6 stores a queue in either Redis or PostgreSQL. Each `bullmq-queue-serve
 
 Use deployment `single`, host, port, optional database, optional username/password, and optional TLS.
 
-Producer commands fail fast so a Node-RED input handler errors instead of hanging forever: the BullMQ owner sets `skipWaitingForReady: true` and the socket keeps `maxRetriesPerRequest: 1`, which rejects in about a second when Redis is down. Workers and QueueEvents use the persistent retry behavior BullMQ requires (`maxRetriesPerRequest: null`).
+Producer commands fail fast so a Node-RED input handler errors instead of hanging forever: the BullMQ owner sets `skipWaitingForReady: true` and the socket keeps `maxRetriesPerRequest: 1`, which rejects in about a second when Redis refuses the connection. A Redis server that accepts the connection and does not answer leaves the command waiting. Workers and QueueEvents use the persistent retry behavior BullMQ requires (`maxRetriesPerRequest: null`). Producer commands have no time limit of their own. See "Producer Commands Wait Or Keep Failing" in docs/TROUBLESHOOTING.md for the cases that this causes.
 
 The offline queue stays enabled for producers too, which departs from BullMQ's production guide. Disabling it does fail faster, but it also rejects messages emitted during the brief connection window after a Node-RED deploy.
 
