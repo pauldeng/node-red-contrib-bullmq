@@ -3,13 +3,14 @@ const test = require("node:test");
 
 const { dispatchCommand } = require("../lib/commands");
 
-// Why this file still uses a fake queue: only the tests below stay, and each one is either an
-// input rejection that throws before any queue call or a narrow forwarding check that a
-// live store cannot tell apart cheaply (the reason is on each). Every command that does reach the queue
-// is asserted against a real backend, returned value and store state, in
-// test/integration-standalone.test.js ("every msg.cmd in the dispatch switch behaves the same").
+// Why this file still uses a fake queue: only narrow forwarding and call-order checks stay, which
+// a live store cannot tell apart cheaply (the reason is on each, K2 or K4 of GOAL.md section 5).
+// Every command that reaches the queue is asserted against a real backend, returned value and
+// store state, in test/integration-standalone.test.js ("every msg.cmd in the dispatch switch
+// behaves the same"), and every rejected message ("bullmq cmd rejects invalid input ...", "getDelayedCount
+// takes the msg.timestamp bound as a Date ...") is asserted there as well.
 
-// Records calls so a test can prove that nothing reached the queue.
+// Records calls, so a test sees exactly which arguments reached the queue.
 function createRecordingQueue(results = {}) {
   const calls = [];
   return new Proxy(
@@ -28,139 +29,7 @@ function createRecordingQueue(results = {}) {
   );
 }
 
-test("rejects repeat options on add", async () => {
-  const queue = createRecordingQueue();
-
-  await assert.rejects(
-    () =>
-      dispatchCommand(queue, {
-        cmd: "add",
-        jobopts: { repeat: { pattern: "*/1 * * * *" } },
-      }),
-    /upsertJobScheduler/,
-  );
-  assert.deepEqual(queue.calls, []);
-});
-
-test("rejects a getDelayedCount timestamp that is not a whole, non-negative number of milliseconds or a Date", async () => {
-  for (const timestamp of [
-    "1700000000000",
-    NaN,
-    Infinity,
-    {},
-    true,
-    new Date(NaN),
-    1700000000000.5,
-    2 ** 53,
-    -1,
-  ]) {
-    const queue = createRecordingQueue();
-    await assert.rejects(
-      () => dispatchCommand(queue, { cmd: "getDelayedCount", timestamp }),
-      /msg\.timestamp must be a whole number of epoch milliseconds/,
-    );
-    assert.deepEqual(queue.calls, []);
-  }
-});
-
-// A live message cannot carry a Date (the harness sends JSON), so the conversion is checked here.
-test("getDelayedCount accepts a Date from another JavaScript context", async () => {
-  const queue = createRecordingQueue({ getDelayedCount: 1 });
-  const date = require("node:vm").runInNewContext("new Date(1700000000000)");
-  await dispatchCommand(queue, { cmd: "getDelayedCount", timestamp: date });
-  assert.deepEqual(queue.calls, [["getDelayedCount", 1700000000000]]);
-});
-
-test("getDelayedCount converts a Date timestamp to milliseconds", async () => {
-  const queue = createRecordingQueue({ getDelayedCount: 2 });
-  const reply = await dispatchCommand(queue, {
-    cmd: "getDelayedCount",
-    timestamp: new Date(1700000000000),
-  });
-  assert.equal(reply, 2);
-  assert.deepEqual(queue.calls, [["getDelayedCount", 1700000000000]]);
-});
-
-test("rejects removed scheduler repeat fields", async () => {
-  for (const repeat of [
-    { cron: "*/1 * * * *" },
-    { pattern: "*/1 * * * *", utc: true },
-  ]) {
-    await assert.rejects(
-      () =>
-        dispatchCommand(createRecordingQueue(), {
-          cmd: "upsertJobScheduler",
-          schedulerId: "heartbeat",
-          repeat,
-          template: { name: "heartbeat" },
-        }),
-      /repeat\.pattern and repeat\.tz/,
-    );
-  }
-});
-
-test("rejects a bare scheduler cron string with migration guidance", async () => {
-  await assert.rejects(
-    () =>
-      dispatchCommand(createRecordingQueue(), {
-        cmd: "upsertJobScheduler",
-        schedulerId: "heartbeat",
-        repeat: "*/5 * * * *",
-        template: { name: "heartbeat" },
-      }),
-    /msg\.repeat.*BullMQ v6 repeat options object/,
-  );
-});
-
-test("rejects removed command and field aliases", async () => {
-  const queue = createRecordingQueue();
-
-  for (const [cmd, replacement] of Object.entries({
-    count: "getJobSchedulersCount",
-    getRepeatableJobs: "getJobSchedulers",
-    getRepeatableJobByKey: "getJobScheduler",
-    removeRepeatableByKey: "removeJobScheduler",
-  })) {
-    await assert.rejects(
-      () => dispatchCommand(queue, { cmd }),
-      new RegExp(`${cmd}.*${replacement}`),
-    );
-  }
-  await assert.rejects(
-    () => dispatchCommand(queue, { command: "getJobSchedulersCount" }),
-    /msg\.command is not supported/,
-  );
-  await assert.rejects(
-    () => dispatchCommand(queue, { cmd: "getJob", jobid: "job-1" }),
-    /msg\.jobid is not supported/,
-  );
-  assert.deepEqual(queue.calls, []);
-});
-
-test("setGlobalRateLimit requires max and duration", async () => {
-  await assert.rejects(
-    () =>
-      dispatchCommand(createRecordingQueue(), { cmd: "setGlobalRateLimit" }),
-    /msg\.max and msg\.duration are required/,
-  );
-});
-
-test("addBulk rejects repeat options anywhere in the batch", async () => {
-  const queue = createRecordingQueue();
-  const bulk = [
-    { name: "a", data: {}, opts: { jobId: "a" } },
-    { name: "b", data: {}, opts: { repeat: { pattern: "*/5 * * * *" } } },
-  ];
-
-  await assert.rejects(
-    () => dispatchCommand(queue, { cmd: "addBulk", payload: bulk }),
-    /upsertJobScheduler/,
-  );
-  assert.deepEqual(queue.calls, []);
-});
-
-// Fake kept: a real Queue.addBulk throws a TypeError on a string, so the pass-through is
-// visible only on a recording queue.
+// K4: a real Queue.addBulk throws a TypeError on a string, so the pass-through shows only on a recording queue.
 test("addBulk with a non-array payload keeps its existing pass-through behaviour", async () => {
   const queue = createRecordingQueue({ addBulk: [] });
 
@@ -169,8 +38,7 @@ test("addBulk with a non-array payload keeps its existing pass-through behaviour
   assert.deepEqual(queue.calls, [["addBulk", "not-an-array"]]);
 });
 
-// Fake kept: BullMQ's retryJobs loops until nothing is left, so opts.count (the size of one
-// batch) changes no stored state; state and timestamp are asserted live too.
+// K4: BullMQ's retryJobs loops until nothing is left, so opts.count (the size of one batch) changes no stored state.
 test("retryJobs forwards state, timestamp and count together, unchanged", async () => {
   const queue = createRecordingQueue();
   const msg = {
@@ -187,7 +55,7 @@ test("retryJobs forwards state, timestamp and count together, unchanged", async 
   assert.deepEqual(msg.opts, { state: "failed", timestamp: 1234567, count: 5 });
 });
 
-// Fake kept: the default limit of 1000 cannot be shown live without seeding 1,001 jobs.
+// K4: the default limit of 1000 cannot be shown live without seeding 1,001 jobs.
 test("clean with no options calls queue.clean(0, 1000, 'completed')", async () => {
   const queue = createRecordingQueue({ clean: [] });
 
@@ -196,8 +64,7 @@ test("clean with no options calls queue.clean(0, 1000, 'completed')", async () =
   assert.deepEqual(queue.calls, [["clean", 0, 1000, "completed"]]);
 });
 
-// Fake kept: BullMQ's retryJobs loops until nothing is left, so opts.count changes no stored
-// state; without a state only what was given may be forwarded (BullMQ picks "failed").
+// K4: opts.count changes no stored state; without a state only what was given may be forwarded.
 test("retryJobs forwards only the given options when no state is set", async () => {
   const queue = createRecordingQueue();
   const msg = { cmd: "retryJobs", opts: { count: 2 } };
@@ -212,7 +79,7 @@ test("retryJobs forwards only the given options when no state is set", async () 
   assert.deepEqual(msg.opts, { count: 2 });
 });
 
-// Fake kept: a live grace of 10 ms cannot be told apart from 0 without fixed finish times.
+// K4: a live grace of 10 ms cannot be told apart from 0 without fixed finish times.
 test("clean forwards a subsecond grace, limit and state exactly", async () => {
   const queue = createRecordingQueue({ clean: [] });
 
@@ -226,8 +93,7 @@ test("clean forwards a subsecond grace, limit and state exactly", async () => {
   assert.deepEqual(queue.calls, [["clean", 10, 20, "failed"]]);
 });
 
-// Fake kept: the live test already shows that maxJobs is forwarded (1 versus 7). This one
-// guards the EXACT value cheaply; telling 6 or 8 from 7 live would need many activations.
+// K4: the exact maxJobs value; telling 6 or 8 from 7 live would need many activations.
 test("getRateLimitTtl forwards msg.maxJobs as given", async () => {
   const queue = createRecordingQueue({ getRateLimitTtl: 450 });
 
@@ -238,8 +104,7 @@ test("getRateLimitTtl forwards msg.maxJobs as given", async () => {
   assert.deepEqual(queue.calls, [["getRateLimitTtl", 7]]);
 });
 
-// Fake kept: the live test checks the rate-limit TTL, but a subsecond duration expires before
-// a live read can see it, so only a stub shows the duration is forwarded exactly.
+// K4: a subsecond rate limit expires before a live read can see it.
 test("rateLimit forwards a subsecond msg.duration exactly", async () => {
   const queue = createRecordingQueue();
 
@@ -247,16 +112,14 @@ test("rateLimit forwards a subsecond msg.duration exactly", async () => {
   assert.deepEqual(queue.calls, [["rateLimit", 500]]);
 });
 
-// Fake kept: a live backend always returns its own version, so only a stub can tell the
-// command returns what getVersion resolves rather than a constant.
+// K4: a live backend always returns its own version, so only a stub shows the reply is what getVersion resolves.
 test("getVersion returns exactly what queue.getVersion resolves", async () => {
   const queue = createRecordingQueue({ getVersion: "x-1" });
 
   assert.equal(await dispatchCommand(queue, { cmd: "getVersion" }), "x-1");
 });
 
-// Fake kept: the live test shows what stopAndRemoveAllJobs removes, not the order of the
-// calls (schedulers first, then drain, then one unlimited clean per state).
+// K2: the live test shows what is removed, not the order of the calls (schedulers, drain, then one clean per state).
 test("stopAndRemoveAllJobs removes schedulers, drains, then cleans each state", async () => {
   const calls = [];
   const cleaned = {
@@ -305,21 +168,47 @@ test("stopAndRemoveAllJobs removes schedulers, drains, then cleans each state", 
   ]);
 });
 
-test("a missing msg.jobId is rejected before any queue call", async () => {
+// K5: input rejection before any I/O. The main path of dispatchCommand is live, and so is each
+// diagnostic ("bullmq cmd rejects invalid input ..."); a store that stays empty would not catch a
+// lookup that moved ahead of a guard, so this proves zero queue calls.
+test("invalid commands are rejected before any queue call", async () => {
   const queue = createRecordingQueue();
-
-  await assert.rejects(
-    () => dispatchCommand(queue, { cmd: "removeJob" }),
-    /msg\.jobId is required/,
-  );
-  assert.deepEqual(queue.calls, []);
-});
-
-test("rejects unsupported command names", async () => {
-  for (const cmd of ["unknown", "constructor"]) {
+  for (const msg of [
+    { cmd: "add", jobopts: { repeat: { pattern: "*/1 * * * *" } } },
+    {
+      cmd: "addBulk",
+      payload: [
+        { name: "b", data: {}, opts: { repeat: { pattern: "* * * * *" } } },
+      ],
+    },
+    {
+      cmd: "addBulk",
+      payload: [
+        { name: "ok", data: {} },
+        { name: "b", data: {}, opts: { repeat: { pattern: "* * * * *" } } },
+      ],
+    },
+    { cmd: "getDelayedCount", timestamp: -1 },
+    { cmd: "getDelayedCount", timestamp: new Date(NaN) },
+    { cmd: "upsertJobScheduler", schedulerId: "s", repeat: "*/5 * * * *" },
+    {
+      cmd: "upsertJobScheduler",
+      schedulerId: "s",
+      repeat: { cron: "* * * * *" },
+    },
+    { cmd: "getJobScheduler", jobId: "legacy" },
+    { cmd: "count" },
+    { command: "getJobSchedulersCount" },
+    { cmd: "getJob", jobid: "job-1" },
+    { cmd: "setGlobalRateLimit" },
+    { cmd: "removeJob" },
+    { cmd: "unknown" },
+  ]) {
     await assert.rejects(
-      () => dispatchCommand(createRecordingQueue(), { cmd }),
-      /Unsupported bullmq cmd/,
+      () => dispatchCommand(queue, msg),
+      Error,
+      JSON.stringify(msg),
     );
   }
+  assert.deepEqual(queue.calls, []);
 });

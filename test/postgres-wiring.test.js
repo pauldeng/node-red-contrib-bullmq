@@ -23,6 +23,7 @@ const {
   normalizePostgresConfig,
 } = require("../lib/connections");
 
+// K4: the options handed to BullMQ; a stale prefix changes nothing a store can show.
 test("prefix is not passed on the postgres path even when a switched flow still carries one", () => {
   // A flow switched from Redis to PostgreSQL keeps its stale `prefix` field
   // in the saved JSON (PLAN-postgresql-backend.md, "two backends, one config
@@ -65,6 +66,7 @@ class FakePgPool extends EventEmitter {
   async end() {}
 }
 
+// K4: a stray Redis connection is hidden by a local Redis; a fake pool counts the calls.
 test("the postgres path never calls createConnection for any of the four owners", async () => {
   const registered = new Map();
   registerBullMQNodes({

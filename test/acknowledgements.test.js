@@ -134,7 +134,7 @@ test("rejectByRunNode settles and drops every entry for that run node", async ()
   assert.equal(registry.entries.size, 0);
 });
 
-// K5: input parsing that does no I/O.
+// K2: the 5-minute default cannot be waited out live, so it is not forced there.
 test("parseAckTimeoutMs defaults empty, non-numeric, and negative values", () => {
   assert.equal(parseAckTimeoutMs(undefined), 300000);
   assert.equal(parseAckTimeoutMs(null), 300000);
@@ -144,16 +144,10 @@ test("parseAckTimeoutMs defaults empty, non-numeric, and negative values", () =>
   assert.equal(parseAckTimeoutMs(undefined, 1000), 1000);
 });
 
-// K5: input parsing that does no I/O.
+// K2: a timeout that never fires cannot be observed live without waiting for ever.
 test("parseAckTimeoutMs keeps 0 so the timeout can be disabled", () => {
   assert.equal(parseAckTimeoutMs(0), 0);
   assert.equal(parseAckTimeoutMs("0"), 0);
-});
-
-// K5: input parsing that does no I/O.
-test("parseAckTimeoutMs accepts positive millisecond values", () => {
-  assert.equal(parseAckTimeoutMs(5000), 5000);
-  assert.equal(parseAckTimeoutMs("60000"), 60000);
 });
 
 // K5: pure acknowledgement registry state machine.

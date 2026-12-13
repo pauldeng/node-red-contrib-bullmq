@@ -14,6 +14,7 @@ const productionFiles = [
   "lib/serialization.js",
 ];
 
+// K3: a repository rule on source style and test hygiene, not runtime logic.
 test("production Node.js code uses async/await instead of direct promise construction or chaining", () => {
   for (const file of productionFiles) {
     const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
@@ -71,6 +72,7 @@ function liveEqualityAsserts(source) {
   return found;
 }
 
+// K3: a repository rule on source style and test hygiene, not runtime logic.
 test("the live-object guard finds direct reads and variables, and allows identity checks", () => {
   const read = "await queue.getJob(id)";
   assert.deepEqual(liveEqualityAsserts(`assert.equal(${read}, undefined);`), [
@@ -142,6 +144,7 @@ test("the live-object guard finds direct reads and variables, and allows identit
   );
 });
 
+// K3: a repository rule on source style and test hygiene, not runtime logic.
 test("tests never pass a live BullMQ object to an equality assert", () => {
   const testDir = path.join(repoRoot, "test");
   for (const name of fs.readdirSync(testDir)) {
@@ -156,6 +159,7 @@ test("tests never pass a live BullMQ object to an equality assert", () => {
 });
 
 // The skill's checker gates the whole tree: no promise chains or constructions, no sleeps.
+// K3: a repository rule on source style and test hygiene, not runtime logic.
 test("the async-style checker reports no violations", () => {
   const run = () =>
     execFileSync(

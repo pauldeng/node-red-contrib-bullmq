@@ -1050,6 +1050,38 @@ liveTest(
       assert.ok(text.includes("0005_flow_parent_release"), text);
       assert.ok(text.includes("0006_dedup_reschedule"), text);
       assert.match(text, /turn Migrations on once/i);
+      // Every missing migration is named, and the two with a known effect say what it is.
+      for (const missing of MIGRATIONS.filter((m) => m.version > 4)) {
+        assert.ok(text.includes(missing.name), `${missing.name}: ${text}`);
+      }
+      assert.ok(
+        text.includes(
+          "0005_flow_parent_release (a bullmq flow parent can be released before all its children finish)",
+        ),
+        text,
+      );
+      assert.ok(
+        text.includes(
+          "0006_dedup_reschedule (deduplication.reschedule does nothing)",
+        ),
+        text,
+      );
+      // The other missing migrations are named only, with no effect in parentheses.
+      for (const missing of MIGRATIONS.filter((m) => m.version > 6)) {
+        assert.ok(
+          text.includes(`${missing.name},`) ||
+            text.includes(`${missing.name}. `),
+          text,
+        );
+        assert.ok(!text.includes(`${missing.name} (`), text);
+      }
+      assert.match(text, /missing fixes and features/i);
+      assert.ok(text.includes(`runMigrations(client, "${DEFAULT_SCHEMA}")`));
+      assert.match(text, /user that can change the schema/);
+      assert.ok(
+        text.endsWith("https://docs.bullmq.io/guide/postgresql#migrations"),
+        text,
+      );
       assert.ok(!/password/i.test(text), "no secret in the warning");
 
       // Still works, and a warning is not an error: no Catch node fires, no error log line.
@@ -1073,6 +1105,36 @@ liveTest(
       );
     }
     assert.deepEqual(await ledgerVersions(store), before, "read only");
+  },
+);
+
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: the old-schema warning of a custom schema names that schema in the repair command",
+  { skip: skipReason },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "customold");
+    await withClient(store, (client) => buildSchemaAt(client, "orders", 4));
+    const $ = scope("customold");
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(store, $("queue"), "customoldcasts", {
+          migrate: false,
+          schema: "orders",
+        }),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+      ),
+    );
+    const warned = await nr.waitFor("log", (l) => OLD_SCHEMA_WARNING.test(l), {
+      after: start,
+    });
+    assert.ok(warned.data.includes('PostgreSQL schema "orders"'), warned.data);
+    assert.ok(
+      warned.data.includes('runMigrations(client, "orders")'),
+      warned.data,
+    );
+    assert.ok(!warned.data.includes('"bullmq"'), warned.data);
   },
 );
 

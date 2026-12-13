@@ -64,7 +64,20 @@
     "redis UI: scheduler upsert delivers successive jobs with the template data",
     "postgres UI: scheduler upsert delivers successive jobs with the template data",
     "redis UI: a delayed add holds the job until it is promoted",
-    "postgres UI: a delayed add holds the job until it is promoted"
+    "postgres UI: a delayed add holds the job until it is promoted",
+    "redis: an invalid config node logs its diagnostic and its bullmq cmd node shows missing queue",
+    "postgres: an invalid config node logs its diagnostic and its bullmq cmd node shows missing queue",
+    "redis: a config node with a blank backend, blank keep counts or stale hidden rows still runs jobs",
+    "postgres: a config node with a blank backend, blank keep counts or stale hidden rows still runs jobs",
+    "redis: bullmq cmd rejects invalid input with its diagnostic and changes nothing in the store",
+    "postgres: bullmq cmd rejects invalid input with its diagnostic and changes nothing in the store",
+    "redis: getDelayedCount takes the msg.timestamp bound as a Date made in a Function node",
+    "postgres: getDelayedCount takes the msg.timestamp bound as a Date made in a Function node",
+    "redis: a bullmq cmd command is rejected, not queued, and bullmq run shows disconnected, while Redis is unreachable",
+    "redis: manual acknowledgement fails the attempt when the Ack Timeout elapses",
+    "postgres: manual acknowledgement fails the attempt when the Ack Timeout elapses",
+    "redis: exponential backoff with attempts 3 retries a failing job twice before it fails",
+    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails"
   ],
   "full": [
     "redis: scheduler endDate stops the series",
@@ -129,9 +142,7 @@
     "postgres UI: migrations off on a schema at 0004 warns in the debug sidebar",
     "postgres UI: turning Migrations on once migrates the schema from the editor",
     "redis: scheduler cron examples with a seconds field give the documented next time",
-    "redis: exponential backoff with attempts 3 retries a failing job twice before it fails",
     "postgres: scheduler cron examples with a seconds field give the documented next time",
-    "postgres: exponential backoff with attempts 3 retries a failing job twice before it fails",
     "redis UI: scheduler limit stops the series and getJobScheduler shows the iteration count",
     "postgres UI: scheduler limit stops the series and getJobScheduler shows the iteration count",
     "redis UI: a second upsert changes the data and the next delivery shows it",
@@ -153,7 +164,8 @@
     "redis UI: deduplication reschedule pushes a delayed job later",
     "postgres UI: deduplication reschedule pushes a delayed job later",
     "redis UI: moveToDelayed in manual mode delays the job and redelivers it",
-    "postgres UI: moveToDelayed in manual mode delays the job and redelivers it"
+    "postgres UI: moveToDelayed in manual mode delays the job and redelivers it",
+    "PostgreSQL backend: the old-schema warning of a custom schema names that schema in the repair command"
   ],
   "deployments": [
     "single-noauth",

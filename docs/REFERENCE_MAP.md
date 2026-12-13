@@ -17,16 +17,14 @@
 ## Tests
 
 - `test/package-contract.test.js`: dependency and runtime import contract.
-- `test/connections.test.js`: backend selection and Redis/PostgreSQL config normalization.
-- `test/scheduler.test.js`: native Job Scheduler id and serialization contracts.
-- `test/commands.test.js`: command dispatch behavior.
+- `test/connections.test.js`: the Redis descriptors and PostgreSQL defaults that no local store can show (K1, K4). Config rejection, tolerated settings and the fail-fast producer are live tests in `test/integration-standalone.test.js`.
+- `test/commands.test.js`: narrow argument-forwarding and call-order checks (K2, K4). Every rejected `msg.cmd` input and every reply shape is a live test in `test/integration-standalone.test.js`.
 - `test/acknowledgements.test.js`: manual-acknowledgement registry lifecycle and leak prevention.
 - `test/shutdown.test.js`: BullMQ/ioredis resource ownership, partial redeploy cleanup, and concurrent shutdown.
 - `test/async-style.test.js`: bounded-close async implementation constraints.
 - `test/node-red-registration.test.js`: Node-RED node type registration, plus the status, latch and construction-failure cases that a live store cannot force.
-- `test/editor-contract.test.js`: static editor surface.
+- `test/editor-contract.test.js`: the help text of the six nodes (K3). Field behavior, defaults and validation are Playwright tests in `test/playwright/editor.spec.js`.
 - `test/docs-contract.test.js`: required docs and examples.
-- `test/serialization.test.js`: message-safe job serialization, including that no lock token escapes.
 - `test/telemetry.test.js`: opt-in telemetry wiring, including the QueueEvents exclusion.
 - `test/docker-matrix-contract.test.js`: Docker deployment fixture and runner contract.
 - `test/redis-characterization.test.js`: pins the Redis descriptors and BullMQ options against backend-seam drift.
@@ -43,6 +41,7 @@
 - `test/helpers/flows.js`: flow builders (`flow`, `debug`, `inject`, `httpIn`, `catchNode`, `complete`, `check`) for that harness.
 - `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session. Tests tagged `@smoke` form the ci subset. Every test also writes raw V8 editor coverage to `coverage/editor-raw`.
 - `test/editor-coverage-check.test.js`: proves the editor coverage check fails when collection is off.
+- `test/UNIT_TEST_INVENTORY.md`: every unit test deleted (with its replacing end-to-end test and mutation group) or kept (with its K1 to K5 reason).
 - `test/required-cases.json`: the live test names that must pass per tier; a skip or a missing case fails the tier.
 
 ## Deployment Test Fixtures

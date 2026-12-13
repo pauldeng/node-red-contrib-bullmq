@@ -9,6 +9,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("agent and user documentation files exist", () => {
   for (const file of [
     "CLAUDE.md",
@@ -33,11 +34,13 @@ test("agent and user documentation files exist", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("agent instructions keep global rules and the Claude import discoverable", () => {
   assert.match(read("AGENTS.md"), /^## Before Any Change$/m);
   assert.match(read("CLAUDE.md"), /^@AGENTS\.md$/m);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("README documents BullMQ migration, supported deployments, and unsupported features", () => {
   const readme = read("README.md");
   for (const text of [
@@ -60,6 +63,7 @@ test("README documents BullMQ migration, supported deployments, and unsupported 
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("production docs cover persistence, payload protection, and flow retention", () => {
   const connections = read("docs/CONNECTIONS.md");
   const nodeGuide = read("docs/NODE_GUIDE.md");
@@ -79,6 +83,7 @@ test("production docs cover persistence, payload protection, and flow retention"
   assert.doesNotMatch(nodeGuide, /only way to add jobs to several queues/);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("release documentation covers npm and Node-RED Flow Library publication", () => {
   const release = read("docs/RELEASE.md");
   for (const text of [
@@ -94,6 +99,7 @@ test("release documentation covers npm and Node-RED Flow Library publication", (
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include the required basecasts scheduled job flow", () => {
   const example = read("examples/example_flow.json");
   assert.match(example, /"name"\s*:\s*"basecasts"/);
@@ -103,6 +109,7 @@ test("examples include the required basecasts scheduled job flow", () => {
   assert.match(example, /"type"\s*:\s*"bullmq flow"/);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include simple BullMQ feature import flows", () => {
   const fileText = read("examples/bullmq_features.json");
   const example = JSON.parse(fileText);
@@ -146,6 +153,7 @@ test("examples include simple BullMQ feature import flows", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
   const fileText = read("examples/repeatable_jobs.json");
   const example = JSON.parse(fileText);
@@ -190,6 +198,7 @@ test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
 
 const flatten = (text) => text.replace(/\s+/g, " ");
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("every supported msg.repeat field has one example in the help, the command docs and an example flow", () => {
   const fields = {
     pattern: '{ pattern: "0 9 * * *" }',
@@ -233,6 +242,7 @@ test("every supported msg.repeat field has one example in the help, the command 
   );
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("the deduplication options and the debounce example are documented", () => {
   const help = read("bull-queue.html").match(
     /<script type="text\/html" data-help-name="bullmq cmd">([\s\S]*?)<\/script>/,
@@ -285,6 +295,7 @@ test("the deduplication options and the debounce example are documented", () => 
   );
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("the delayed job and scheduler lifecycle examples are documented and complete", () => {
   const readme = read("examples/README.md");
   const cases = {
@@ -356,6 +367,7 @@ test("the delayed job and scheduler lifecycle examples are documented and comple
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("testing docs describe the executable Docker deployment matrix", () => {
   const testing = read("docs/TESTING.md");
   for (const text of [
@@ -373,6 +385,7 @@ test("testing docs describe the executable Docker deployment matrix", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("repository text does not contain MemoryDB secret assignments", () => {
   const forbiddenPatterns = [
     /MEMORYDB_PASSWORD\s*=\s*["'][^"']+["']/,
@@ -414,6 +427,7 @@ test("repository text does not contain MemoryDB secret assignments", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include a PostgreSQL backend flow", () => {
   const example = JSON.parse(read("examples/postgres_backend.json"));
   const readme = read("examples/README.md");
@@ -446,6 +460,7 @@ test("examples include a PostgreSQL backend flow", () => {
   assert.match(readme, /npm install pg/);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include scheduled and cron notification flows", () => {
   const fileText = read("examples/scheduled_notifications.json");
   const example = JSON.parse(fileText);
@@ -495,6 +510,7 @@ test("examples include scheduled and cron notification flows", () => {
   assert.ok(!("password" in queue), "a shipped flow must carry no password");
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("public package docs and helpers use the BullMQ repo name and Node.js 24 support", () => {
   const files = [
     "README.md",
@@ -554,6 +570,7 @@ test("public package docs and helpers use the BullMQ repo name and Node.js 24 su
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("maintained docs match current BullMQ runtime contracts", () => {
   const readme = read("README.md");
   const changelog = read("CHANGELOG.md");

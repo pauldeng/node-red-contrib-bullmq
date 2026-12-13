@@ -11,6 +11,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.name, "@pauldeng/node-red-contrib-bullmq");
   assert.equal(packageJson.version, "2.0.0");
@@ -114,6 +115,7 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.devDependencies?.sinon, undefined);
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package lock root metadata mirrors publish package metadata", () => {
   const rootPackage = packageLock.packages?.[""];
 
@@ -124,6 +126,7 @@ test("package lock root metadata mirrors publish package metadata", () => {
   assert.equal(rootPackage?.engines?.node, packageJson.engines.node);
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("runtime code no longer imports bull or sprintf-js", () => {
   const runtime = fs.readFileSync(
     path.join(__dirname, "..", "bull-queue.js"),
@@ -134,6 +137,7 @@ test("runtime code no longer imports bull or sprintf-js", () => {
   assert.doesNotMatch(runtime, /require\(["']sprintf-js["']\)/);
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("published files allowlist ships runtime assets and excludes tests and secrets", () => {
   const files = packageJson.files;
   assert.ok(
@@ -163,6 +167,7 @@ test("published files allowlist ships runtime assets and excludes tests and secr
   }
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package metadata and documentation files are not executable", () => {
   for (const file of [
     "package.json",
@@ -177,6 +182,7 @@ test("package metadata and documentation files are not executable", () => {
   }
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("GitHub automation and security assets exist for publishing", () => {
   for (const file of [
     ".github/workflows/ci.yml",
@@ -196,6 +202,7 @@ test("GitHub automation and security assets exist for publishing", () => {
   }
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("GitHub CI workflow verifies the Node-RED package release contract", () => {
   const ci = read(".github/workflows/ci.yml");
 
@@ -244,6 +251,7 @@ test("GitHub CI workflow verifies the Node-RED package release contract", () => 
   );
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("GitHub publish workflow uses npm trusted publishing", () => {
   const publish = read(".github/workflows/publish.yml");
 
@@ -277,6 +285,7 @@ test("GitHub publish workflow uses npm trusted publishing", () => {
   );
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("no workflow has a scheduled trigger", () => {
   const dir = path.join(__dirname, "..", ".github", "workflows");
   for (const file of fs.readdirSync(dir)) {
@@ -288,6 +297,7 @@ test("no workflow has a scheduled trigger", () => {
   }
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package scripts expose the fast, ci, and full test tiers", () => {
   const { scripts, devDependencies } = JSON.parse(read("package.json"));
   assert.equal(scripts.test, "node --test test/*.test.js");
@@ -303,6 +313,7 @@ test("package scripts expose the fast, ci, and full test tiers", () => {
   assert.equal(devDependencies.c8, "12.0.0");
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("Dependabot keeps npm and GitHub Actions dependencies current", () => {
   const dependabot = read(".github/dependabot.yml");
 
@@ -317,6 +328,7 @@ test("Dependabot keeps npm and GitHub Actions dependencies current", () => {
   }
 });
 
+// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("GitHub community templates collect actionable reports", () => {
   const bug = read(".github/ISSUE_TEMPLATE/bug_report.yml");
   const feature = read(".github/ISSUE_TEMPLATE/feature_request.yml");

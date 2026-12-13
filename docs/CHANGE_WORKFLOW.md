@@ -13,14 +13,14 @@ Constraints that apply to every change live in [RULES.md](RULES.md). This file i
 
 ## Connection Changes
 
-Update [CONNECTIONS.md](CONNECTIONS.md) and `test/connections.test.js`. Run the Docker deployment matrix when it is available (see [TESTING.md](TESTING.md)); it covers the Redis topologies and both PostgreSQL fixtures.
+Update [CONNECTIONS.md](CONNECTIONS.md), the live config tests in `test/integration-standalone.test.js` (a rejected config node, a tolerated setting, a producer that fails fast), and `test/connections.test.js` for the Redis descriptors that no local store can show. Run the Docker deployment matrix when it is available (see [TESTING.md](TESTING.md)); it covers the Redis topologies and both PostgreSQL fixtures.
 
 A change that touches shared connection code has to be checked on both backends, because they divide ownership differently: Redis connections are created here, PostgreSQL connections are owned by BullMQ. `test/redis-characterization.test.js` exists to catch drift in the Redis descriptors and options and must pass untouched; `npm run test:integration` runs the backend-neutral flows against both stores.
 
 ## Scheduler Changes
 
-Update `test/scheduler.test.js`. Native Job Scheduler lookup and removal must keep using exact scheduler ids.
+Update the scheduler tests in `test/integration-standalone.test.js`. Native Job Scheduler lookup and removal must keep using exact scheduler ids.
 
 ## Editor Changes
 
-Update `bull-queue.html`, the static editor contract test, and Playwright coverage.
+Update `bull-queue.html`, the help-text contract in `test/editor-contract.test.js`, and Playwright coverage (`test/playwright/editor.spec.js`).

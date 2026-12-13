@@ -32,7 +32,7 @@ npm run format:check
 npm run lint:md
 ```
 
-`npm test` runs built-in `node:test` suites for package metadata, connection normalization, Job Scheduler commands, command dispatch, editor surface, registration, resource shutdown, async style, telemetry wiring, Docker fixture contracts, docs, and examples. The lifecycle checks live in `test/shutdown.test.js`; bounded-close implementation constraints live in `test/async-style.test.js`. `npm run format:check` runs Prettier, and `npm run lint:md` runs markdownlint-cli2 on every Markdown file (config: `.markdownlint-cli2.jsonc`). CI gates all three on every pull request.
+`npm test` runs built-in `node:test` suites for package metadata, the Redis descriptors, command argument forwarding, the editor help text, registration, resource shutdown, async style, telemetry wiring, Docker fixture contracts, docs, and examples. Each unit test that stays carries a comment with its reason, one of K1 to K5 of `GOAL.md` section 5: K1 the real dependency is not available locally, K2 the behavior cannot be forced live deterministically, K3 a contract on repository files, K4 exact argument forwarding a live store cannot show, K5 input rejection before any I/O or the pure acknowledgement state machine. A behavior that a live test can show is asserted live, and its unit test is deleted. The lifecycle checks live in `test/shutdown.test.js`; bounded-close implementation constraints live in `test/async-style.test.js`. `npm run format:check` runs Prettier, and `npm run lint:md` runs markdownlint-cli2 on every Markdown file (config: `.markdownlint-cli2.jsonc`). CI gates all three on every pull request.
 
 ## Node-RED Runtime Tests
 
@@ -87,6 +87,8 @@ Together they verify:
 - worker and producer recovery after Redis restarts;
 - an active manual job is finalized as failed when a redeploy closes its worker node;
 - one-off delayed notification series and cron notification schedulers.
+- a rejected config node (each normalization error, by its log diagnostic, with the dependent `bullmq cmd` showing `missing queue`), the blank or stale settings that must keep working, and a Redis producer that rejects a command while Redis is unreachable;
+- every rejected `bullmq cmd` input (the message, with nothing changed in the store) and a `Date` bound built in a Function node.
 
 The two PostgreSQL suites (`BULLMQ_INTEGRATION_POSTGRES=1`, in the full tier) use the same
 harness and the shared helpers in `test/helpers/live.js`. `test/integration-postgres.test.js`
@@ -110,7 +112,7 @@ npm run test:playwright
 
 `npm run test:playwright` runs the whole suite. `npx playwright test --grep @smoke` runs the ci subset: definitions load, a config dialog, and one toggle. Each test records Chromium JS coverage with `reportAnonymousScripts: true`, because Node-RED injects the editor scripts dynamically.
 
-Cover deployment field visibility, credential persistence, TLS fields, and edit dialogs for all node types.
+Cover deployment field visibility, credential persistence, TLS fields, and edit dialogs for all node types. `test/playwright/editor.spec.js` also asserts the registered node types and their defaults, the keep-count, pool-max and worker validation (the validity of imported nodes), the numeric input bounds, and the job actions.
 
 `test/playwright/start-node-red.js` (the `webServer`) starts a real Redis and a real PostgreSQL container, then Node-RED, and removes them in reverse order on SIGTERM. `playwright.config.js` hands the run directory and the port file to the workers through the environment. The per-run PostgreSQL password is never in an environment or argument: the supervisor writes it to `postgres.env` (mode 0600, created with `wx`) inside the run directory it created, Docker reads it with `--env-file`, the workers read the same file, and it is removed with the directory. A container that cannot be removed is reported by name, fails the run and keeps the directory; Playwright discards the supervisor's exit code, so only `npm run test:ci`, `test:full` and `ui-inspect --run` check for that leftover directory (`npm run test:playwright` does not). Trace, video and screenshot stay `off`, because the password is typed into the config dialog.
 

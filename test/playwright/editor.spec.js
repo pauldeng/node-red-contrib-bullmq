@@ -258,12 +258,11 @@ test("auto-removal fields are prefilled with bounded defaults and persist", asyn
     "5000",
   );
 
-  // Rejecting -1 or 1.5 is deliberately NOT asserted here. Node-RED only adds
-  // its input-error class once the dialog's own change/keyup handlers are
-  // attached, so racing them made this test fail about one run in three. The
-  // same guarantee is pinned deterministically instead: editor-contract
-  // asserts both fields declare validate: validateKeepCount, and
-  // connections.test.js asserts the runtime rejects a negative count.
+  // Rejecting -1 or 1.5 is not typed here: Node-RED adds its input-error class only once the
+  // dialog's own change/keyup handlers are attached, so racing them was flaky. The imported
+  // nodes' validity is asserted in "the editor accepts blank or whole-number keep counts ...",
+  // and the runtime rejects the same values (test/integration-standalone.test.js, "an invalid
+  // config node logs its diagnostic ...").
 
   await page.locator("#node-config-input-removeOnComplete").fill("25");
   await page.locator("#node-config-input-removeOnFail").fill("");
@@ -1260,5 +1259,233 @@ test("a tab with an invalid setting shows an error mark until the value is fixed
   await expect(page.locator("#node-input-concurrency")).toBeVisible();
   await expect(runLink("Advanced")).toHaveClass(/bullmq-tab-error/);
   await expect(runLink("General")).not.toHaveClass(/bullmq-tab-error/);
+  await page.locator("#node-dialog-cancel").click();
+});
+
+test("every BullMQ node type is registered with its edit template and its documented defaults", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const types = [
+    "bullmq-queue-server",
+    "bullmq run",
+    "bullmq cmd",
+    "bullmq job",
+    "bullmq events",
+    "bullmq flow",
+  ];
+  for (const type of types) {
+    await expect(
+      page.locator(`script[data-template-name="${type}"]`),
+      `${type} template`,
+    ).toHaveCount(1);
+  }
+  const registered = await page.evaluate(
+    (types) => types.map((type) => Boolean(RED.nodes.getType(type))),
+    types,
+  );
+  expect(registered).toEqual(types.map(() => true));
+
+  // A flow saved before the backend selector or telemetry existed gets these, and the Redis
+  // runtime reads the same values when a property is missing.
+  const defaults = await page.evaluate(
+    () => RED.nodes.getType("bullmq-queue-server").defaults,
+  );
+  expect(defaults.backend.value).toBe("redis");
+  expect(defaults.migrate.value).toBe(true);
+  expect(defaults.telemetry.value).toBe(false);
+  expect(defaults.telemetryServiceName.value).toBe("");
+  expect(defaults.telemetryMetrics.value).toBe(false);
+});
+
+test("the config dialog hints the queue name and bounds its numeric inputs", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await openConfig(page);
+  await expect(page.locator("#node-config-input-name")).toHaveAttribute(
+    "placeholder",
+    "email-jobs",
+  );
+  // Telemetry is off in a new config node and its rows stay hidden.
+  await openTab(page, CONFIG_TABS, "Advanced");
+  await expect(page.locator("#node-config-input-telemetry")).not.toBeChecked();
+  const bounds = async (field) => {
+    const input = page.locator(`#node-config-input-${field}`);
+    return {
+      type: await input.getAttribute("type"),
+      min: await input.getAttribute("min"),
+      step: await input.getAttribute("step"),
+    };
+  };
+  expect(await bounds("removeOnComplete")).toEqual({
+    type: "number",
+    min: "0",
+    step: "1",
+  });
+  expect(await bounds("removeOnFail")).toEqual({
+    type: "number",
+    min: "0",
+    step: "1",
+  });
+  expect(await bounds("max")).toEqual({ type: "number", min: "1", step: "1" });
+  await page.locator("#node-config-dialog-cancel").click();
+});
+
+// Node-RED validates a node when it is imported, and an invalid one gets valid === false: the
+// red triangle on the node and on every node that uses the config.
+const importedNodeValidity = (page, nodes) =>
+  page.evaluate((nodes) => {
+    const ids = nodes.map(() => RED.nodes.id());
+    RED.view.importNodes(nodes.map((node, i) => ({ id: ids[i], ...node })));
+    return ids.map((id) => RED.nodes.node(id).valid);
+  }, nodes);
+
+test("@smoke the editor accepts blank or whole-number keep counts and a PostgreSQL pool of one or more, and flags the rest", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const config = (props) => ({
+    type: "bullmq-queue-server",
+    name: "validation",
+    backend: "redis",
+    deployment: "single",
+    address: "127.0.0.1",
+    port: "6379",
+    removeOnComplete: "1000",
+    removeOnFail: "5000",
+    ...props,
+  });
+  const cases = [];
+  for (const field of ["removeOnComplete", "removeOnFail"]) {
+    for (const [value, valid] of [
+      ["", true],
+      ["0", true],
+      ["25", true],
+      ["-1", false],
+      ["1.5", false],
+      ["abc", false],
+    ]) {
+      cases.push([
+        `${field} ${JSON.stringify(value)}`,
+        config({ [field]: value }),
+        valid,
+      ]);
+    }
+  }
+  for (const [value, valid] of [
+    ["", true],
+    ["1", true],
+    ["5", true],
+    ["0", false],
+    ["-1", false],
+    ["1.5", false],
+  ]) {
+    cases.push([
+      `PostgreSQL pool max ${JSON.stringify(value)}`,
+      config({ backend: "postgres", database: "jobs", max: value }),
+      valid,
+    ]);
+  }
+  // A flow saved before the pool setting existed has no max at all, or a null one.
+  cases.push([
+    "PostgreSQL pool max missing",
+    config({ backend: "postgres", database: "jobs" }),
+    true,
+  ]);
+  cases.push([
+    "PostgreSQL pool max null",
+    config({ backend: "postgres", database: "jobs", max: null }),
+    true,
+  ]);
+  const results = await importedNodeValidity(
+    page,
+    cases.map(([, node]) => node),
+  );
+  expect(
+    Object.fromEntries(
+      cases.map(([label], i) => [label, results[i] !== false]),
+    ),
+  ).toEqual(
+    Object.fromEntries(cases.map(([label, , valid]) => [label, valid])),
+  );
+});
+
+test("@smoke the worker accepts positive whole numbers and a complete limiter pair, and flags the rest", async ({
+  page,
+}) => {
+  await openEditor(page);
+  const queue = await importQueue(page);
+  const worker = (props) => ({
+    type: "bullmq run",
+    queue,
+    completionMode: "immediate",
+    ackTimeout: 300000,
+    concurrency: "1",
+    maxStartedAttempts: "100",
+    limiterMax: "",
+    limiterDuration: "",
+    ...props,
+  });
+  const cases = [];
+  for (const field of ["concurrency", "maxStartedAttempts"]) {
+    for (const [value, valid] of [
+      ["3", true],
+      ["", false],
+      ["0", false],
+      ["-1", false],
+      ["1.5", false],
+    ]) {
+      cases.push([
+        `${field} ${JSON.stringify(value)}`,
+        worker({ [field]: value }),
+        valid,
+      ]);
+    }
+  }
+  for (const [max, duration, valid] of [
+    ["", "", true],
+    ["5", "1000", true],
+    ["5", "", false],
+    ["", "1000", false],
+    ["0", "1000", false],
+    ["5", "1.5", false],
+  ]) {
+    cases.push([
+      `limiter ${max || "blank"} per ${duration || "blank"}`,
+      worker({ limiterMax: max, limiterDuration: duration }),
+      valid,
+    ]);
+  }
+  const results = await importedNodeValidity(
+    page,
+    cases.map(([, node]) => node),
+  );
+  expect(
+    Object.fromEntries(
+      cases.map(([label], i) => [label, results[i] !== false]),
+    ),
+  ).toEqual(
+    Object.fromEntries(cases.map(([label, , valid]) => [label, valid])),
+  );
+});
+
+test("the job and events dialogs expose their fields, and the job actions leave out the waiting-children transition", async ({
+  page,
+}) => {
+  await openEditor(page);
+  await openNodeDialog(page, "bullmq job");
+  await expect(page.locator("#node-input-action")).toBeVisible();
+  const actions = await page
+    .locator("#node-input-action option")
+    .evaluateAll((options) => options.map((option) => option.value));
+  expect(actions).toContain("complete");
+  expect(actions).toContain("moveToDelayed");
+  expect(actions).not.toContain("moveToWaitingChildren");
+  await page.locator("#node-dialog-cancel").click();
+  await expect(page.locator("#node-dialog-cancel")).toHaveCount(0);
+
+  await openNodeDialog(page, "bullmq events");
+  await expect(page.locator("#node-input-events")).toBeVisible();
   await page.locator("#node-dialog-cancel").click();
 });

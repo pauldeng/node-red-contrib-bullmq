@@ -9,7 +9,9 @@
 // per-test prefix, because /comms batches records and a late record of the previous test must
 // never match.
 const assert = require("node:assert/strict");
+const { once } = require("node:events");
 const fs = require("node:fs");
+const net = require("node:net");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
@@ -17,7 +19,7 @@ const vm = require("node:vm");
 
 const { serializeJob } = require("../lib/serialization");
 const { serializeScheduler } = require("../lib/scheduler");
-const { debug, fence, flow } = require("./helpers/flows");
+const { catchNode, debug, fence, flow, httpIn } = require("./helpers/flows");
 const {
   collect,
   createLiveSuite,
@@ -174,7 +176,7 @@ function queueNode(adapter, store, id, name, extra = {}) {
 
 // The flow of the acknowledgement tests: a manual worker, a bullmq job node that takes its
 // action from msg.cmd, and an events node that reports each job's outcome.
-function ackFlow(adapter, store, $, queueName) {
+function ackFlow(adapter, store, $, queueName, ackTimeout = 300000) {
   return flow(
     queueNode(adapter, store, $("queue"), queueName),
     through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
@@ -192,7 +194,7 @@ function ackFlow(adapter, store, $, queueName) {
       type: "bullmq run",
       queue: $("queue"),
       completionMode: "manual",
-      ackTimeout: 300000,
+      ackTimeout,
       concurrency: 1,
       wires: [[$("active")]],
     },
@@ -239,6 +241,9 @@ function ackHelpers(nr, $, inspector) {
           jobopts: { jobId, removeOnComplete: false, removeOnFail: false },
         }),
       ]);
+      // The job of an active activation carries no lock token or any other internal.
+      assertPublicJob(msg.job);
+      assert.equal(JSON.stringify(msg).includes("token"), false);
       return msg;
     },
     async state(jobId) {
@@ -330,6 +335,539 @@ for (const adapter of ADAPTERS) {
           .filter((r) => r.kind === "log" && /PostgreSQL schema/.test(r.data)),
         [],
       );
+    },
+  );
+}
+
+// Config-node normalization (lib/connections.js) rejects each of these before any I/O, so the
+// rows are the same on both backends. A rejected config node logs its diagnostic at error level
+// ("[error] [bullmq-queue-server:<label>] <message>"), and a bullmq cmd node that points at it
+// shows "missing queue".
+const REJECTED_CONFIGS = [
+  [
+    "no-memorydb",
+    { deployment: "memorydb" },
+    /Unsupported Redis deployment mode: memorydb/,
+  ],
+  [
+    "plaintext-password",
+    { password: "plaintext" },
+    /must be stored in Node-RED credentials/,
+  ],
+  ["removed-mode-alias", { mode: "cluster" }, /Unsupported config field: mode/],
+  [
+    "cluster-prefix",
+    {
+      deployment: "cluster",
+      clusterNodes: "redis.example.test:6379",
+      prefix: "bull",
+    },
+    /Cluster BullMQ prefix must contain a Redis hash tag/,
+  ],
+  [
+    "url-credentials",
+    {
+      deployment: "cluster",
+      clusterNodes: "redis://user:secret@redis.example.test:6379",
+    },
+    /endpoint URLs cannot include credentials/,
+  ],
+  [
+    "rediss-with-tls-off",
+    {
+      deployment: "cluster",
+      clusterNodes: "rediss://redis.example.test:6379",
+      tls: false,
+    },
+    /rediss:\/\/ endpoint requires TLS to be enabled/,
+  ],
+  [
+    "redis-with-tls-on",
+    {
+      deployment: "cluster",
+      clusterNodes: "redis://redis.example.test:6379",
+      tls: true,
+    },
+    /redis:\/\/ endpoint requires TLS to be disabled/,
+  ],
+  [
+    "rediss-sentinel-with-tls-off",
+    {
+      deployment: "sentinel",
+      sentinelMasterName: "mymaster",
+      sentinels: "rediss://sentinel.example.test:26379",
+      sentinelTls: false,
+    },
+    /rediss:\/\/ endpoint requires Sentinel TLS to be enabled/,
+  ],
+  [
+    "negative-keep-count",
+    { removeOnComplete: "-1" },
+    /removeOnComplete must be a non-negative whole number/,
+  ],
+  [
+    "non-numeric-keep-count",
+    { removeOnFail: "not-a-number" },
+    /removeOnFail must be a non-negative whole number/,
+  ],
+  ["unknown-backend", { backend: "mongodb" }, /Unsupported backend: mongodb/],
+  [
+    "pg-removed-alias",
+    { backend: "postgres", mode: "cluster" },
+    /Unsupported config field: mode/,
+  ],
+  [
+    "pg-plaintext-password",
+    { backend: "postgres", password: "plaintext" },
+    /must be stored in Node-RED credentials/,
+  ],
+  [
+    "pg-pool-max-zero",
+    { backend: "postgres", max: "0" },
+    /pool max must be a positive whole number/i,
+  ],
+  [
+    "pg-pool-max-negative",
+    { backend: "postgres", max: "-1" },
+    /pool max must be a positive whole number/i,
+  ],
+  [
+    "pg-bad-port",
+    { backend: "postgres", port: "70000" },
+    /Invalid PostgreSQL port: 70000/,
+  ],
+  [
+    "pg-no-queue-name",
+    { backend: "postgres", name: "" },
+    /BullMQ queue name is required/,
+  ],
+  ["redis-no-queue-name", { name: "" }, /BullMQ queue name is required/],
+];
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "an invalid config node logs its diagnostic and its bullmq cmd node shows missing queue",
+    {},
+    async ({ nr }) => {
+      const $ = scope("rejected");
+      const start = nr.mark();
+      await nr.deploy(
+        flow(
+          ...REJECTED_CONFIGS.flatMap(([key, settings]) => [
+            {
+              id: $(key),
+              type: "bullmq-queue-server",
+              name: `bad ${key}`,
+              ...settings,
+            },
+            {
+              id: $(`${key}-cmd`),
+              type: "bullmq cmd",
+              queue: $(key),
+              wires: [[]],
+            },
+          ]),
+          fence($("fence")),
+        ),
+      );
+      const settled = await logFence(nr, $("fence"));
+      const window = nr.history(start, settled);
+      for (const [key, settings, diagnostic] of REJECTED_CONFIGS) {
+        // Node-RED labels the line with the node type and id.
+        const tag = `[bullmq-queue-server:${$(key)}]`;
+        const logged = window.filter(
+          (r) =>
+            r.kind === "log" &&
+            /\[error\]/.test(r.data) &&
+            r.data.includes(tag),
+        );
+        assert.equal(logged.length, 1, `${key}: ${logged.map((r) => r.data)}`);
+        assert.match(logged[0].data, diagnostic, key);
+        assert.ok(
+          window.some(
+            (r) =>
+              r.kind === "status" &&
+              r.id === $(`${key}-cmd`) &&
+              r.data.text === "missing queue",
+          ),
+          `${key}: the dependent bullmq cmd node shows missing queue`,
+        );
+      }
+    },
+  );
+}
+
+// Settings that must work although they look odd: a blank backend is Redis, blank keep counts keep
+// every job, and a flow switched to PostgreSQL still carries its hidden Redis rows.
+const TOLERATED_SETTINGS = {
+  redis: { backend: "", removeOnComplete: "", removeOnFail: "" },
+  postgres: {
+    deployment: "cluster",
+    clusterNodes: "not-even-a-valid-host-list::::",
+    sentinelMasterName: "",
+    prefix: "myprefix",
+    max: "",
+    removeOnComplete: "",
+    removeOnFail: "",
+  },
+};
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "a config node with a blank backend, blank keep counts or stale hidden rows still runs jobs",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("tolerated");
+      const queueName = "tolerated";
+      await nr.deploy(
+        flow(
+          queueNode(
+            adapter,
+            store,
+            $("queue"),
+            queueName,
+            TOLERATED_SETTINGS[adapter.name],
+          ),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("run"),
+            type: "bullmq run",
+            queue: $("queue"),
+            completionMode: "immediate",
+            concurrency: 1,
+            wires: [[$("run-out")]],
+          },
+          debug($("run-out")),
+        ),
+      );
+      const [ran, added] = await Promise.all([
+        nr.waitFor("debug", (d) => d.id === $("run-out")),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "tolerated",
+          jobopts: { jobId: "tolerated-1" },
+        }),
+      ]);
+      assert.equal(ran.data.msg.bull.jobId, "tolerated-1");
+      // Blank keep counts add no retention option (BullMQ keeps every job).
+      const opts = asJson(added.payload.opts);
+      assert.equal(Object.hasOwn(opts, "removeOnComplete"), false);
+      assert.equal(Object.hasOwn(opts, "removeOnFail"), false);
+    },
+  );
+}
+
+// Each message below is invalid before any queue call. The Catch node reports the diagnostic,
+// and the store, read by the inspector Queue, stays empty.
+const REJECTED_COMMANDS = [
+  [
+    "repeat on add",
+    { cmd: "add", jobopts: { repeat: { pattern: "*/1 * * * *" } } },
+    /upsertJobScheduler/,
+  ],
+  [
+    "repeat inside an addBulk batch",
+    {
+      cmd: "addBulk",
+      payload: [
+        { name: "a", data: {}, opts: { jobId: "a" } },
+        { name: "b", data: {}, opts: { repeat: { pattern: "*/5 * * * *" } } },
+      ],
+    },
+    /upsertJobScheduler/,
+  ],
+  ...["1700000000000", {}, true, 1700000000000.5, 2 ** 53, -1].map(
+    (timestamp) => [
+      `getDelayedCount timestamp ${JSON.stringify(timestamp)}`,
+      { cmd: "getDelayedCount", timestamp },
+      /msg\.timestamp must be a whole number of epoch milliseconds/,
+    ],
+  ),
+  [
+    "a bare cron string as repeat",
+    {
+      cmd: "upsertJobScheduler",
+      schedulerId: "heartbeat",
+      repeat: "*/5 * * * *",
+      template: { name: "heartbeat" },
+    },
+    /msg\.repeat.*BullMQ v6 repeat options object/,
+  ],
+  [
+    "repeat.pattern with the removed utc field",
+    {
+      cmd: "upsertJobScheduler",
+      schedulerId: "heartbeat",
+      repeat: { pattern: "*/1 * * * *", utc: true },
+      template: { name: "heartbeat" },
+    },
+    /repeat\.pattern and repeat\.tz/,
+  ],
+  ...Object.entries({
+    count: "getJobSchedulersCount",
+    getRepeatableJobs: "getJobSchedulers",
+    getRepeatableJobByKey: "getJobScheduler",
+    removeRepeatableByKey: "removeJobScheduler",
+  }).map(([cmd, replacement]) => [
+    `removed command ${cmd}`,
+    { cmd },
+    new RegExp(`${cmd}.*${replacement}`),
+  ]),
+  [
+    "msg.command",
+    { command: "getJobSchedulersCount" },
+    /msg\.command is not supported/,
+  ],
+  [
+    "msg.jobid",
+    { cmd: "getJob", jobid: "job-1" },
+    /msg\.jobid is not supported/,
+  ],
+  [
+    "a legacy jobId as scheduler id",
+    { cmd: "getJobScheduler", jobId: "legacy" },
+    /scheduler id/i,
+  ],
+  [
+    "setGlobalRateLimit without max",
+    { cmd: "setGlobalRateLimit" },
+    /msg\.max and msg\.duration are required/,
+  ],
+  ["removeJob without jobId", { cmd: "removeJob" }, /msg\.jobId is required/],
+  ["an unknown command", { cmd: "unknown" }, /Unsupported bullmq cmd/],
+  [
+    "an inherited property as command",
+    { cmd: "constructor" },
+    /Unsupported bullmq cmd/,
+  ],
+];
+
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "bullmq cmd rejects invalid input with its diagnostic and changes nothing in the store",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("cmd-reject");
+      const queueName = "cmd-reject";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          flow(
+            queueNode(adapter, store, $("queue"), queueName),
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          ),
+        );
+        for (const [label, fields, diagnostic] of REJECTED_COMMANDS) {
+          await assert.rejects(
+            request(nr, $, "cmd", fields),
+            diagnostic,
+            label,
+          );
+        }
+        assert.equal(await producer.getJobSchedulersCount(), 0);
+        assert.deepEqual(
+          plain(
+            await producer.getJobCounts(
+              "delayed",
+              "waiting",
+              "active",
+              "completed",
+              "failed",
+            ),
+          ),
+          { delayed: 0, waiting: 0, active: 0, completed: 0, failed: 0 },
+        );
+      });
+    },
+  );
+}
+
+// A listener that accepts a connection and destroys it at once: Redis is "up" at the port but
+// never answers, and no released port can be claimed by another process.
+async function destroyingListener() {
+  const server = net.createServer((socket) => socket.destroy());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+// A bullmq cmd node awaits its command, so a command queued for ever would lose the message:
+// a Redis producer must reject while Redis is down (maxRetriesPerRequest, skipWaitingForReady).
+// A bullmq run node on the same dead port shows one status, red "disconnected".
+liveTest(
+  REDIS_ADAPTER,
+  "a bullmq cmd command is rejected, not queued, and bullmq run shows disconnected, while Redis is unreachable",
+  {},
+  async ({ nr }) => {
+    const $ = scope("down");
+    const server = await destroyingListener();
+    try {
+      const start = nr.mark();
+      await nr.deploy(
+        flow(
+          {
+            id: $("queue"),
+            type: "bullmq-queue-server",
+            name: "down",
+            deployment: "single",
+            address: "127.0.0.1",
+            port: String(server.address().port),
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("run"),
+            type: "bullmq run",
+            queue: $("queue"),
+            completionMode: "immediate",
+            concurrency: 1,
+            wires: [[]],
+          },
+          fence($("fence")),
+        ),
+      );
+      await assert.rejects(
+        request(nr, $, "cmd", { cmd: "add", payload: "lost?" }, 3000),
+        /Reached the max retries per request limit/,
+      );
+      await nr.waitFor(
+        "status",
+        (status, rec) => rec.id === $("run") && status.fill === "red",
+      );
+      const settled = await logFence(nr, $("fence"));
+      const red = nr
+        .history(start, settled)
+        .filter(
+          (r) =>
+            r.kind === "status" && r.id === $("run") && r.data.fill === "red",
+        )
+        .map((r) => ({
+          fill: r.data.fill,
+          shape: r.data.shape,
+          text: r.data.text,
+        }));
+      assert.ok(red.length > 0);
+      for (const status of red) {
+        assert.deepEqual(status, {
+          fill: "red",
+          shape: "ring",
+          text: "disconnected",
+        });
+      }
+    } finally {
+      server.close();
+      await once(server, "close");
+    }
+  },
+);
+
+// A Date reaches bullmq cmd only from a flow (an HTTP body or a store reply is JSON). A Function
+// node with the vm module builds it in a new VM context, so it is not an instance of this
+// process's Date (the Function node's own Date is the host Date). The
+// same node makes the values JSON cannot carry: NaN, Infinity and an Invalid Date.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "getDelayedCount takes the msg.timestamp bound as a Date made in a Function node",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("date-bound");
+      const queueName = "date-bound";
+      await withProducer(adapter, store, queueName, async (producer) => {
+        await nr.deploy(
+          flow(
+            queueNode(adapter, store, $("queue"), queueName),
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+            httpIn($("dated-in"), [$("to-date")]),
+            {
+              id: $("to-date"),
+              type: "function",
+              func: [
+                'if (msg.make === "date") { msg.timestamp = vm.runInNewContext("new Date(" + msg.timestamp + ")"); }',
+                'if (msg.make === "nan") { msg.timestamp = NaN; }',
+                'if (msg.make === "infinity") { msg.timestamp = Infinity; }',
+                'if (msg.make === "invalid") { msg.timestamp = new Date(NaN); }',
+                "return msg;",
+              ].join("\n"),
+              libs: [{ var: "vm", module: "vm" }],
+              outputs: 1,
+              wires: [[$("dated")]],
+            },
+            {
+              id: $("dated"),
+              type: "bullmq cmd",
+              queue: $("queue"),
+              wires: [[$("dated-out")]],
+            },
+            debug($("dated-out")),
+            catchNode($("dated-catch"), [$("dated")], [$("dated-err")]),
+            debug($("dated-err")),
+          ),
+        );
+        await request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "later",
+          jobopts: { jobId: "dated-1", delay: 600000 },
+        });
+        const { timestamp, opts } = await producer.getJob("dated-1");
+        const due = timestamp + opts.delay;
+        const count = async (make, bound) =>
+          (
+            await request(nr, $, "dated", {
+              cmd: "getDelayedCount",
+              make,
+              timestamp: bound,
+            })
+          ).payload;
+        // The Date is accepted although it comes from another context. The bound is
+        // exclusive: the job counts only when the Date is after its due time.
+        assert.equal(await count("date", due), 0);
+        assert.equal(await count("date", due + 1), 1);
+        for (const make of ["nan", "infinity", "invalid"]) {
+          await assert.rejects(
+            count(make),
+            /msg\.timestamp must be a whole number of epoch milliseconds/,
+            make,
+          );
+        }
+      });
+    },
+  );
+}
+
+// A manual job nobody settles fails its attempt once Ack Timeout elapses. The setting is parsed
+// from a number (1000) or a string ("1500"), and the failure reason names the configured
+// milliseconds, so a parse that falls back to the 5-minute default or reads "1000" as 1 fails.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "manual acknowledgement fails the attempt when the Ack Timeout elapses",
+    {},
+    async ({ store, nr }) => {
+      for (const [index, setting] of [1000, "1500"].entries()) {
+        const $ = scope(`ack-timeout-${index}`);
+        const queueName = `ack-timeout-${index}`;
+        const jobId = `never-settled-${index}`;
+        await withProducer(adapter, store, queueName, async (inspector) => {
+          await nr.deploy(ackFlow(adapter, store, $, queueName, setting));
+          await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+            observer: await adapter.eventsObserver(store),
+            queue: queueName,
+          });
+          const ack = ackHelpers(nr, $, inspector);
+          const failed = ack.finished(jobId, "failed");
+          await ack.activate(jobId);
+          const { data } = await failed;
+          assert.ok(
+            data.msg.payload.failedReason.includes(
+              `timed out after ${Number(setting)}ms`,
+            ),
+            data.msg.payload.failedReason,
+          );
+          assert.equal(await ack.state(jobId), "failed");
+        });
+      }
     },
   );
 }
@@ -1421,7 +1959,12 @@ for (const adapter of ADAPTERS) {
           jobData: { k: "v" },
           payload: "ignored: jobData wins",
           command: "unrelated upstream value",
-          jobopts: { jobId: "dj-1", delay: 600000, attempts: 3 },
+          jobopts: {
+            jobId: "dj-1",
+            delay: 600000,
+            attempts: 3,
+            backoff: { type: "exponential", delay: 1000 },
+          },
         });
         const seedWindow = { from: seedFrom, to: Date.now() };
         assertJobShape(seed);
@@ -1430,6 +1973,11 @@ for (const adapter of ADAPTERS) {
         assert.equal(seed.name, "seed-name");
         assert.deepEqual(seed.data, { k: "v" });
         assert.equal(seed.opts.attempts, 3);
+        // A literal, not the serializer: the reply must carry the backoff the flow sent.
+        assert.deepEqual(seed.opts.backoff, {
+          type: "exponential",
+          delay: 1000,
+        });
         assert.equal(seed.delay, 600000);
         const storedSeed = await producer.getJob("dj-1");
         assert.equal(storedSeed.name, "seed-name");
@@ -5312,6 +5860,7 @@ for (const adapter of ADAPTERS) {
       const traced = "telemetry-on";
       const untraced = "telemetry-off";
       const noMetrics = "telemetry-nometrics";
+      const named = "telemetry-named";
       const nr = await startNodeRed({
         nodeArgs: [
           "--require",
@@ -5335,6 +5884,15 @@ for (const adapter of ADAPTERS) {
               telemetryMetrics: true,
             }),
             queueNode(adapter, store, $("plain-queue"), untraced),
+            // A telemetryServiceName replaces the queue name as the tracer name.
+            queueNode(adapter, store, $("named-queue"), named, {
+              telemetry: true,
+              telemetryServiceName: "named-service",
+            }),
+            through($, "named-cmd", {
+              type: "bullmq cmd",
+              queue: $("named-queue"),
+            }),
             // Spans only: telemetryMetrics stays off.
             queueNode(adapter, store, $("nm-queue"), noMetrics, {
               telemetry: true,
@@ -5392,6 +5950,23 @@ for (const adapter of ADAPTERS) {
           addTwo("nm-cmd"),
         ]);
         await untilCompleted(adapter, store, noMetrics, ids);
+
+        // A service name: the span comes from a tracer of that name, not of the queue.
+        const [namedAdd] = await Promise.all([
+          otel(
+            nr,
+            (r) =>
+              r.kind === "span" &&
+              r.name === `add ${named}.default` &&
+              r.attributes?.["bullmq.queue.name"] === named,
+            start,
+          ),
+          request(nr, $, "named-cmd", { cmd: "add", payload: "named" }),
+        ]);
+        assert.equal(
+          JSON.parse(namedAdd.data.slice("otel:".length)).tracer,
+          "named-service",
+        );
 
         // The traced queue: arm every wait before the add, after one cursor.
         const beforeAdd = nr.mark();
@@ -5654,7 +6229,7 @@ for (const adapter of ADAPTERS) {
     },
   );
 
-  fullTest(
+  liveTest(
     adapter,
     "exponential backoff with attempts 3 retries a failing job twice before it fails",
     { timeout: 60000 },
@@ -5687,6 +6262,10 @@ for (const adapter of ADAPTERS) {
         ]);
         const delays = [];
         for (let attempt = 1; attempt <= 3; attempt++) {
+          // The worker message carries the counts as literals: a flow that escalates after
+          // repeated failures reads them from msg.job.
+          assert.equal(active.job.attemptsMade, attempt - 1);
+          assert.equal(active.job.attemptsStarted, attempt);
           // The store counts each failed attempt and each start.
           const { opts, attemptsMade, attemptsStarted } =
             await inspector.getJob(id);

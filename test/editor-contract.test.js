@@ -17,87 +17,12 @@ function helpBlock(type) {
   return match[1];
 }
 
-test("editor defines templates and registrations for all node types", () => {
-  for (const type of [
-    "bullmq-queue-server",
-    "bullmq run",
-    "bullmq cmd",
-    "bullmq job",
-    "bullmq events",
-    "bullmq flow",
-  ]) {
-    assert.match(html, new RegExp(`data-template-name="${type}"`));
-    assert.match(html, new RegExp(`registerType\\("${type}"`));
-  }
-});
+// The editor behavior is asserted in a real browser, in test/playwright/editor.spec.js: the six
+// node types and their defaults, the tabs and rows per backend, the keep-count and pool-max
+// validation, the worker validation, the legacy backend default, the telemetry rows and the job
+// actions. Only the help text, which is a repository file, is checked here.
 
-// Which field sits on which tab, the row toggles per backend and deployment,
-// and the per-backend port memory are checked live in editor.spec.js ("each
-// config setting sits on its tab", "PostgreSQL backend toggles its rows").
-
-test("auto-removal fields accept only blank or non-negative whole numbers", () => {
-  for (const field of ["removeOnComplete", "removeOnFail"]) {
-    assert.match(
-      html,
-      new RegExp(
-        `<input[^>]+type="number"[^>]+id="node-config-input-${field}"[^>]+min="0"[^>]+step="1"`,
-      ),
-    );
-    assert.match(
-      html,
-      new RegExp(`${field}: \\{[^}]+validate: validateKeepCount`),
-    );
-  }
-});
-
-test("the PostgreSQL pool max accepts blank but not zero", () => {
-  assert.match(
-    html,
-    /<input[^>]+type="number"[^>]+id="node-config-input-max"[^>]+min="1"[^>]+step="1"/,
-  );
-  // Blank, undefined and null all mean "use the default"; anything else has
-  // to be a whole number of at least one.
-  assert.match(
-    html,
-    /if \(value === "" \|\| value === undefined \|\| value === null\)/,
-  );
-  assert.match(html, /Number\(value\) >= 1/);
-  // Only PostgreSQL is held to it. Node-RED validates hidden fields too, and a
-  // Redis config flagged invalid by the hidden pool row cannot be corrected.
-  assert.match(
-    html,
-    /return this\.backend !== "postgres" \|\| validatePoolMax\(value\);/,
-  );
-});
-
-test("config editor seeds backend for flows saved without it", () => {
-  // Editor defaults never migrate saved JSON, so a flow saved before the
-  // backend selector existed must still open as Redis with migrations on.
-  assert.match(html, /backend: \{ value: "redis"/);
-  assert.match(html, /migrate: \{ value: true \}/);
-  assert.match(
-    html,
-    /if \(!this\.backend\) \{\s*\$\("#node-config-input-backend"\)\.val\("redis"\);/,
-  );
-  // The migrate box itself is checked live: editor.spec.js opens a config saved
-  // without it and saves it back on.
-});
-
-test("worker, job, events, and flow editors expose their stable config fields", () => {
-  for (const field of [
-    "completionMode",
-    "ackTimeout",
-    "concurrency",
-    "maxStartedAttempts",
-    "limiterMax",
-    "limiterDuration",
-    "action",
-    "events",
-  ]) {
-    assert.match(html, new RegExp(`node-input-${field}`));
-  }
-});
-
+// K3: the help text is a repository file; a contract that every field and link stays documented.
 test("help documents every config node field", () => {
   const help = helpBlock("bullmq-queue-server");
   for (const text of [
@@ -142,6 +67,7 @@ test("help documents every config node field", () => {
   }
 });
 
+// K3: the help text is a repository file; a contract that every field and link stays documented.
 test("shared connection help is backend-neutral and documents PostgreSQL SNI", () => {
   const help = helpBlock("bullmq-queue-server");
   assert.match(help, /validating private backend certificates/);
@@ -150,6 +76,7 @@ test("shared connection help is backend-neutral and documents PostgreSQL SNI", (
   assert.doesNotMatch(help, /validating private Redis certificates/);
 });
 
+// K3: the help text is a repository file; a contract that every field and link stays documented.
 test("help documents runtime node fields and message examples", () => {
   const expected = {
     "bullmq cmd": [
@@ -239,10 +166,7 @@ test("help documents runtime node fields and message examples", () => {
   }
 });
 
-test("editor does not expose the unsuitable waiting-children transition", () => {
-  assert.doesNotMatch(html, /moveToWaitingChildren/);
-});
-
+// K3: the help text is a repository file; a contract that every field and link stays documented.
 test("help links BullMQ API references to official API docs", () => {
   const expectedLinks = [
     "https://docs.bullmq.io/api/classes/v6.Queue.html",
@@ -266,28 +190,7 @@ test("help links BullMQ API references to official API docs", () => {
   }
 });
 
-test("worker fields use positive integer and paired limiter validation", () => {
-  assert.match(html, /function positiveInteger\(value\)/);
-  assert.match(html, /function optionalPositivePair\(value, otherProperty\)/);
-  assert.match(html, /concurrency:\s*\{[^}]*validate: positiveInteger/);
-  assert.match(html, /limiterMax:\s*\{[^}]*validate:/);
-  assert.match(html, /limiterDuration:\s*\{[^}]*validate:/);
-});
-
-test("editor hides irrelevant rows and teaches configured completion", () => {
-  assert.match(html, /id="node-config-input-name" placeholder="email-jobs"/);
-  // The rows toggling with the deployment and the completion mode is checked
-  // live in editor.spec.js ("toggles deployment and completion-specific rows").
-  assert.match(helpBlock("bullmq job"), /delete msg\.cmd;/);
-});
-
-test("telemetry fields default off and have their own rows", () => {
-  assert.match(html, /telemetry:\s*\{\s*value:\s*false\s*\}/);
-  assert.match(html, /telemetryServiceName:\s*\{\s*value:\s*""\s*\}/);
-  assert.match(html, /telemetryMetrics:\s*\{\s*value:\s*false\s*\}/);
-  // The rows toggling with the box is checked live in editor.spec.js.
-});
-
+// K3: the help text is a repository file; a contract that every field and link stays documented.
 test("help explains the hard options with a guide link and an example", () => {
   const expected = {
     "bullmq-queue-server": [
@@ -334,4 +237,15 @@ test("help explains the hard options with a guide link and an example", () => {
   }
   const migrations = "https://docs.bullmq.io/guide/postgresql#migrations";
   assert.equal(html.split(migrations).length - 1, 1);
+});
+
+// K3: the help text is a repository file; a contract on what the job help teaches.
+test("the job help tells the flow to delete msg.cmd before it returns to the node", () => {
+  assert.match(helpBlock("bullmq job"), /delete msg\.cmd;/);
+});
+
+// K3: the help text is a repository file. The job node does not support moveToWaitingChildren
+// (docs/RULES.md), so its help must not offer it.
+test("the job help does not offer moveToWaitingChildren", () => {
+  assert.doesNotMatch(helpBlock("bullmq job"), /moveToWaitingChildren/);
 });

@@ -20,10 +20,12 @@ const covering = (source) => ({
   ],
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("editor coverage check fails with no report entries", () => {
   assert.throws(() => checkEditorCoverage([], html), /empty/);
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("editor coverage check fails when a script body is missing from the report", () => {
   const entries = bodies.slice(1).map(covering);
   assert.throws(
@@ -36,6 +38,7 @@ test("editor coverage check fails when a script body is missing from the report"
   );
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("editor coverage check reports every script when all are present", () => {
   const result = checkEditorCoverage(bodies.map(covering), html);
   assert.equal(result.length, 6);
@@ -44,6 +47,7 @@ test("editor coverage check reports every script when all are present", () => {
   }
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("a nested uncovered range lowers the reported coverage", () => {
   const [first, ...rest] = bodies;
   const half = first.indexOf("\n", Math.floor(first.length / 2));
@@ -63,6 +67,7 @@ test("a nested uncovered range lowers the reported coverage", () => {
   assert.ok(result[0].covered < result[0].lines);
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("coverage from separate page runs is merged per script", () => {
   const [first, ...rest] = bodies;
   const half = first.indexOf("\n", Math.floor(first.length / 2));
@@ -89,6 +94,7 @@ test("coverage from separate page runs is merged per script", () => {
   assert.equal(merged.covered, merged.lines);
 });
 
+// K3: a contract on a repository script (scripts/check-editor-coverage.js), not runtime logic.
 test("an entry without ranges does not count as coverage", () => {
   const [first, ...rest] = bodies;
   assert.throws(

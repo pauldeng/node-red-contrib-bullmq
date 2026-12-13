@@ -1,6 +1,6 @@
 // The old-schema notice: pure function against a fake pool (no socket), plus the contract with
-// the one BullMQ internal it reads. The live proof is in test/integration-postgres.test.js and
-// test/playwright/ui.spec.js.
+// the one BullMQ internal it reads. The notice text, its effects and its fix are asserted live in
+// test/integration-postgres.test.js and test/playwright/ui.spec.js.
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
@@ -24,7 +24,7 @@ function fakePool(rowOrError) {
   return pool;
 }
 
-// MIGRATIONS is not part of BullMQ's public API (only LATEST_SCHEMA_VERSION is). If a BullMQ
+// K3: a contract on the dependency; MIGRATIONS is not part of BullMQ's public API (only LATEST_SCHEMA_VERSION is). If a BullMQ
 // upgrade moves or reshapes it, this fails first and says what to fix in lib/schema-notice.js.
 test("BullMQ still ships its migration list where lib/schema-notice.js reads it", () => {
   assert.ok(Array.isArray(MIGRATIONS) && MIGRATIONS.length > 0);
@@ -35,32 +35,11 @@ test("BullMQ still ships its migration list where lib/schema-notice.js reads it"
   }
 });
 
-test("a schema at 0004 gets a notice naming the schema, both migrations, the effect and the fix", async () => {
+// K4: the exact options forwarded to pg. A healthy live server shows none of them: removing
+// query_timeout or the server side deadlines changes nothing until a connection stalls.
+test("the ledger read is one read-only, parameter-free transaction with server and client deadlines", async () => {
   const pool = fakePool({ version: 4, name: "0004_relay" });
-  const text = await oldSchemaNotice(pool, "orders");
-  assert.ok(text.includes('"orders"'));
-  assert.ok(text.includes("0004_relay"));
-  assert.ok(text.includes(MIGRATIONS.at(-1).name));
-  assert.ok(
-    text.includes(
-      "0005_flow_parent_release (a bullmq flow parent can be released before all its children finish)",
-    ),
-  );
-  assert.ok(
-    text.includes(
-      "0006_dedup_reschedule (deduplication.reschedule does nothing)",
-    ),
-  );
-  assert.ok(text.includes("0007_obliterate_dedup_lock_order,"), "names only");
-  assert.ok(
-    text.endsWith("https://docs.bullmq.io/guide/postgresql#migrations"),
-  );
-  assert.match(text, /missing fixes and features/i);
-  assert.match(text, /turn Migrations on once/i);
-  assert.ok(text.includes('runMigrations(client, "orders")'));
-  assert.match(text, /user that can change the schema/);
-  // One simple-protocol string (no parameters): a read-only transaction with server side bounds,
-  // and a client side query_timeout. The pool owns checkout and release.
+  await oldSchemaNotice(pool, "orders");
   assert.equal(pool.calls.length, 1);
   const [call] = pool.calls;
   assert.equal(call.values, undefined);
@@ -71,6 +50,8 @@ test("a schema at 0004 gets a notice naming the schema, both migrations, the eff
   );
 });
 
+// K2: BullMQ's own readiness rejects an empty or missing ledger before this check runs, so no live
+// schema reaches those two branches; the up-to-date case is live in test/integration-postgres.test.js.
 test("an up-to-date or newer schema, an empty ledger and a missing ledger give no notice", async () => {
   const latest = MIGRATIONS.at(-1);
   assert.equal(await oldSchemaNotice(fakePool(latest), "s"), undefined);
@@ -86,6 +67,8 @@ test("an up-to-date or newer schema, an empty ledger and a missing ledger give n
   assert.equal(await oldSchemaNotice(fakePool(missing), "s"), undefined);
 });
 
+// K2: a query timeout and a schema name that sends nothing are visible only on a fake pool; the lock
+// timeout is live ("a locked migration ledger does not hang the old-schema check").
 test("a lock timeout, a query timeout or a bad schema name gives no notice and never throws", async () => {
   for (const err of [
     Object.assign(new Error("lock timeout"), { code: "55P03" }),
