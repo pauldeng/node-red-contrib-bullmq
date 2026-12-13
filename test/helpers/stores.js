@@ -391,7 +391,15 @@ async function readyRedisObserver(client, options) {
   return redisEventsObserver(client, options);
 }
 
-function redisEventsObserver(client, { prefix = "{bull}" } = {}) {
+// The error text of a server that has no CLIENT LIST (AWS MemoryDB) or does not allow it.
+// Any other error is a real failure and must not be taken for "unsupported".
+const CLIENT_LIST_UNSUPPORTED =
+  /unknown command|unsupported|not supported|NOPERM/i;
+
+// `blocked` is the number of blocked clients (workers and events readers of the test's flow)
+// that INFO must show when CLIENT LIST is unsupported (AWS MemoryDB). That fallback cannot name
+// the queue, so it counts every blocked client of the data nodes.
+function redisEventsObserver(client, { prefix = "{bull}", blocked = 1 } = {}) {
   const isCluster = Boolean(client.nodes);
   const blockedXread = (line, name) => {
     const field = (key) => line.match(new RegExp(`(?:^| )${key}=(\\S*)`))?.[1];
@@ -409,7 +417,20 @@ function redisEventsObserver(client, { prefix = "{bull}" } = {}) {
         node = await slotOwner(client, `${prefix}:${queue}:events`);
         name = undefined;
       }
-      const list = await node.client("LIST");
+      let list;
+      try {
+        list = await node.client("LIST");
+      } catch (err) {
+        if (!CLIENT_LIST_UNSUPPORTED.test(err.message)) {
+          throw err;
+        }
+        let total = 0;
+        for (const dataNode of isCluster ? client.nodes("all") : [client]) {
+          const info = await dataNode.info("clients");
+          total += Number(info.match(/^blocked_clients:(\d+)/m)?.[1] ?? 0);
+        }
+        return total >= blocked;
+      }
       return list.split("\n").some((line) => blockedXread(line, name));
     },
     async close() {
@@ -608,6 +629,7 @@ const POSTGRES_ADAPTER = {
 const ADAPTERS = [REDIS_ADAPTER, POSTGRES_ADAPTER];
 
 module.exports = {
+  CLIENT_LIST_UNSUPPORTED,
   ADAPTERS,
   POSTGRES_ADAPTER,
   POSTGRES_IMAGE,

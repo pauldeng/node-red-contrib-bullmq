@@ -762,6 +762,316 @@ liveTest(
   },
 );
 
+// A listener that accepts a connection and never writes: Redis is "up" at the port but never
+// answers. Each accepted socket has a promise that settles when the client side closes it.
+async function silentListener({ refuse = false } = {}) {
+  const server = net.createServer((socket) => {
+    // Refusing mode: accept and destroy every socket until open() is called. "refused" is
+    // emitted for each one, so a test can wait on it.
+    if (refuse && !server.target) {
+      socket.destroy();
+      server.emit("refused");
+      return;
+    }
+    server.sockets.push(socket);
+    server.closed.push(once(socket, "close"));
+    // Bytes are held while silent (and always read, so a paused socket does not hide the
+    // client's close), then replayed to the real Redis once open() is called.
+    const held = [];
+    socket.on("data", (chunk) =>
+      socket.upstream ? socket.upstream.write(chunk) : held.push(chunk),
+    );
+    socket.held = held;
+    if (server.target) {
+      server.attach(socket);
+    }
+  });
+  server.sockets = [];
+  server.closed = [];
+  server.attach = (socket) => {
+    const upstream = net.connect(server.target, "127.0.0.1");
+    socket.upstream = upstream;
+    socket.held.splice(0).forEach((chunk) => upstream.write(chunk));
+    upstream.on("data", (chunk) => socket.write(chunk));
+    upstream.on("close", () => socket.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("close", () => upstream.destroy());
+  };
+  // From now on the stand-in is a transparent proxy to the Redis at `port`.
+  server.open = (port) => {
+    server.target = port;
+    // A socket the client already closed would leave its upstream connection open for ever.
+    server.sockets
+      .filter((socket) => !socket.destroyed)
+      .forEach((socket) => server.attach(socket));
+  };
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+// Producer hang bound (an owner decision is pending, see GOAL.md): a Redis that accepts
+// TCP and never answers must fail a bullmq cmd add with a node error in about 10 s, not leave
+// the message pending for ever. Deploying an empty flow then closes the node, and the stand-in
+// sees every client socket closed.
+liveTest(
+  REDIS_ADAPTER,
+  "a bullmq cmd add fails within the command timeout when Redis accepts and never answers, and the node closes cleanly",
+  {
+    timeout: 60000,
+    todo: "producer hang bound: owner decision pending, see GOAL.md",
+  },
+  async ({ nr, store }) => {
+    const $ = scope("silent");
+    const server = await silentListener();
+    try {
+      await nr.deploy(
+        flow(
+          {
+            id: $("queue"),
+            type: "bullmq-queue-server",
+            name: "silent",
+            deployment: "single",
+            address: "127.0.0.1",
+            port: String(server.address().port),
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        ),
+      );
+      const started = Date.now();
+      await assert.rejects(
+        request(nr, $, "cmd", { cmd: "add", payload: "hang?" }, 20000),
+        /Command timed out/,
+      );
+      assert.ok(
+        Date.now() - started < 15000,
+        "the add failed by the command timeout, not by the test deadline",
+      );
+      assert.ok(server.closed.length > 0, "the node reached the stand-in");
+      // Redis answers from now on. The same deployment must serve the next input: a command
+      // timeout during BullMQ's startup INFO must not leave the queue failed for ever.
+      server.open(store.port);
+      const added = await request(
+        nr,
+        $,
+        "cmd",
+        { cmd: "add", payload: "after the stall" },
+        20000,
+      );
+      assert.equal(added.payload.name, "default");
+      await nr.deploy(flow());
+      await Promise.all(server.closed);
+    } finally {
+      // close() waits for open sockets: a failed assertion must not hang here.
+      server.sockets.forEach((socket) => socket.destroy());
+      server.close();
+      await once(server, "close");
+    }
+  },
+);
+
+// The same bound for a cold Redis Cluster: the only seed node accepts TCP and never answers, so
+// slot discovery never finishes. ioredis keeps the command in the Cluster's own offline queue
+// until discovery ends, and redisOptions.commandTimeout starts only on a data socket.
+liveTest(
+  REDIS_ADAPTER,
+  "a bullmq cmd add fails in a bounded time when the only Cluster seed node accepts and never answers",
+  {
+    timeout: 60000,
+    todo: "producer hang bound: owner decision pending, see GOAL.md",
+  },
+  async ({ nr }) => {
+    const $ = scope("silent-cluster");
+    const server = await silentListener();
+    try {
+      await nr.deploy(
+        flow(
+          {
+            id: $("queue"),
+            type: "bullmq-queue-server",
+            name: "silent-cluster",
+            deployment: "cluster",
+            clusterNodes: `127.0.0.1:${server.address().port}`,
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        ),
+      );
+      const started = Date.now();
+      await assert.rejects(
+        request(nr, $, "cmd", { cmd: "add", payload: "hang?" }, 20000),
+        /Command timed out/,
+      );
+      assert.ok(
+        Date.now() - started < 15000,
+        "failed by a timeout, not the test deadline",
+      );
+      await nr.deploy(flow());
+      await Promise.all(server.closed);
+    } finally {
+      server.sockets.forEach((socket) => socket.destroy());
+      server.close();
+      await once(server, "close");
+    }
+  },
+);
+
+// A bullmq cmd node deployed while Redis is down. The stand-in at a free port accepts and
+// destroys every socket until the test makes it a proxy to the running Redis. BullMQ caches its
+// startup version check (INFO) in a promise that it never retries, and the producer's
+// maxRetriesPerRequest: 1 rejects that INFO after a failed reconnect. A fresh add on the SAME
+// deployment must succeed in both cases:
+//  (i) Redis is exposed after the first destroyed socket, before the startup INFO has failed;
+//  (ii) Redis is exposed only after the node has logged the MaxRetriesPerRequestError that
+//       rejects the startup INFO. Today BullMQ keeps that rejection: every later add fails with it.
+for (const [label, afterError, todo] of [
+  ["before the startup INFO has failed", false, false],
+  [
+    "after the startup INFO has failed",
+    true,
+    "poisoned BullMQ init after a startup outage: part of the owner's producer hang bound decision",
+  ],
+]) {
+  liveTest(
+    REDIS_ADAPTER,
+    `a bullmq cmd node deployed while Redis is down serves an add when Redis is exposed ${label}`,
+    { timeout: 60000, ...(todo && { todo }) },
+    async ({ nr, store }) => {
+      const $ = scope(afterError ? "late-after" : "late-before");
+      const server = await silentListener({ refuse: true });
+      try {
+        const refused = once(server, "refused");
+        if (!afterError) {
+          // Exposed inside the first refusal, before the deploy is even acknowledged, so a slow
+          // acknowledgement cannot use up the startup INFO's retries.
+          server.once("refused", () => server.open(store.port));
+        }
+        await nr.deploy(
+          flow(
+            {
+              id: $("queue"),
+              type: "bullmq-queue-server",
+              name: $("name"),
+              deployment: "single",
+              address: "127.0.0.1",
+              port: String(server.address().port),
+            },
+            through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          ),
+        );
+        await refused;
+        if (afterError) {
+          // The first errors are socket resets (EPIPE). The startup INFO has failed when
+          // maxRetriesPerRequest: 1 rejects it, and BullMQ caches that rejection.
+          await nr.waitFor(
+            "error",
+            (line) =>
+              line.includes(`[bullmq-queue-server:${$("name")}]`) &&
+              /max retries per request/.test(line),
+            { ms: 15000 },
+          );
+        }
+        if (afterError) {
+          server.open(store.port);
+        }
+        const added = await request(
+          nr,
+          $,
+          "cmd",
+          { cmd: "add", payload: "after the startup outage" },
+          20000,
+        );
+        assert.equal(added.payload.name, "default");
+      } finally {
+        server.sockets.forEach((socket) => socket.destroy());
+        server.close();
+        await once(server, "close");
+      }
+    },
+  );
+}
+
+// Guard for any future producer command timeout (see GOAL.md): a worker's blocking connection
+// and the events reader (a duplicate that inherits every connection option) block on the
+// server for about 10 s. A delayed job runs and completes 12 s after it is added: the worker was
+// idle and the events reader was waiting for that whole time, and both still work.
+liveTest(
+  REDIS_ADAPTER,
+  "a worker and an events reader idle for longer than 10 seconds still work",
+  { timeout: 60000 },
+  async ({ store, nr }) => {
+    const $ = scope("idle");
+    await nr.deploy(
+      flow(
+        queueNode(REDIS_ADAPTER, store, $("queue"), "idlecasts"),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        {
+          id: $("run"),
+          type: "bullmq run",
+          queue: $("queue"),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[$("run-out")]],
+        },
+        debug($("run-out")),
+        {
+          id: $("events"),
+          type: "bullmq events",
+          queue: $("queue"),
+          events: "delayed,completed",
+          wires: [[$("events-out")]],
+        },
+        debug($("events-out")),
+        fence($("fence")),
+      ),
+    );
+    await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+      observer: await REDIS_ADAPTER.eventsObserver(store),
+      queue: "idlecasts",
+    });
+    const before = nr.mark();
+    const added = Date.now();
+    const [ran, completed] = await Promise.all([
+      nr.waitFor("debug", (d) => d.id === $("run-out"), {
+        ms: 25000,
+        after: before,
+      }),
+      nr.waitFor(
+        "debug",
+        (d) =>
+          d.id === $("events-out") &&
+          d.msg.topic === "completed" &&
+          String(d.msg.payload.jobId) === "idle-job",
+        { ms: 25000, after: before },
+      ),
+      request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "after the idle time",
+        jobopts: { jobId: "idle-job", delay: 12000 },
+      }),
+    ]);
+    assert.ok(Date.now() - added >= 11000, "the job waited past 10 s");
+    assert.equal(ran.data.msg.payload, "after the idle time");
+    assert.equal(completed.data.msg.payload.jobId, "idle-job");
+    // BullMQ may report a command timeout, retry and still deliver: neither consumer may have
+    // logged an error or shown a red status since the job was added.
+    const fenced = await logFence(nr, $("fence"));
+    assert.deepEqual(
+      nr
+        .history(before, fenced)
+        .filter(
+          (rec) =>
+            (rec.kind === "log" && /\[error\]/.test(rec.data)) ||
+            (rec.kind === "status" &&
+              [$("run"), $("events")].includes(rec.id) &&
+              rec.data.fill === "red"),
+        )
+        .map((rec) => rec.data),
+      [],
+      "no consumer error or red status while idle",
+    );
+  },
+);
+
 // A Date reaches bullmq cmd only from a flow (an HTTP body or a store reply is JSON). A Function
 // node with the vm module builds it in a new VM context, so it is not an instance of this
 // process's Date (the Function node's own Date is the host Date). The

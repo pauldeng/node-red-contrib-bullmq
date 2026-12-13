@@ -3,6 +3,7 @@
 
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
@@ -298,13 +299,49 @@ async function waitForSentinelTls() {
   );
 }
 
+// The case that checks every package socket for RESP3 (test/integration-deployment.test.js).
+const RESP3_CASE = "redis deployment: every package socket negotiates RESP3";
+
 function runExternalIntegration(env) {
-  run(process.execPath, ["--test", "test/integration-deployment.test.js"], {
-    env: {
-      BULLMQ_EXTERNAL_BACKEND: "1",
-      ...env,
-    },
-  });
+  const tapFile = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), "bullmq-deployment-")),
+    "result.tap",
+  );
+  try {
+    run(
+      process.execPath,
+      [
+        "--test",
+        "--test-reporter=spec",
+        "--test-reporter-destination=stdout",
+        "--test-reporter=tap",
+        `--test-reporter-destination=${tapFile}`,
+        "test/integration-deployment.test.js",
+      ],
+      { env: { BULLMQ_EXTERNAL_BACKEND: "1", ...env } },
+    );
+    // Every Redis deployment must pass the protocol case. A missing case or a skip fails the
+    // deployment. AWS MemoryDB is the one exception: when it has no CLIENT LIST, the case skips
+    // itself with exactly that reason, and only that skip is accepted.
+    if (env.BULLMQ_BACKEND === "redis") {
+      const tap = fs.readFileSync(tapFile, "utf8");
+      const line = new RegExp(`^\\s*ok \\d+ - ${RESP3_CASE}(.*)$`, "m").exec(
+        tap,
+      );
+      const passed = line && line[1].trim() === "";
+      const unsupported =
+        env.BULLMQ_DEPLOYMENT_NAME === "memorydb" &&
+        line &&
+        /^# SKIP CLIENT LIST is unsupported\b/.test(line[1].trim());
+      if (!passed && !unsupported) {
+        throw new Error(
+          `${env.BULLMQ_DEPLOYMENT_NAME}: the case "${RESP3_CASE}" did not pass`,
+        );
+      }
+    }
+  } finally {
+    fs.rmSync(path.dirname(tapFile), { recursive: true, force: true });
+  }
 }
 
 function deploymentEnv(name, overrides = {}) {

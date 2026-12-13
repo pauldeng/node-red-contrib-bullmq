@@ -104,6 +104,20 @@ The shared TLS fields apply: enabling **TLS** builds the `ssl` object node-postg
 - Event rows are never trimmed. The adapter's `publishEvent` ignores the `maxEvents` argument, so the events table grows for as long as the queue is used. Prune it out of band if a flow leans on `bullmq events`.
 - BullMQ's own PostgreSQL documentation reports lower job-processing throughput than Redis, with `addBulk` close to parity. Treat Redis as the faster backend for high job rates and PostgreSQL as the one that removes a second datastore from the deployment.
 
+## Redis Protocol And ioredis Defaults
+
+This package uses ioredis 6.1.1, pinned exactly. The package never sets the ioredis `protocol` option. ioredis 6 uses RESP3 by default and starts each connection with `HELLO 3`. The data connections of this package use RESP3: producer, worker, worker blocking, events client, events reader, and FlowProducer. On Redis Cluster, ioredis also opens a short-lived slot refresher connection (named `ioredis-cluster(refresher)`) with RESP2. The tests do not check that connection. This holds on single, Cluster, and Sentinel deployments, with and without TLS. The Docker deployment tests check it with `CLIENT LIST` (`resp=3`). The baseline was ioredis 5.11.1: it used RESP2 (`resp=2`) on the same sockets, on the same seven Redis topologies.
+
+Redis 5 has no `HELLO` command. On Redis 5, ioredis falls back to RESP2 and the nodes work. An ACL that denies `-hello` does not stop RESP3: Redis 6.2, 7.4, and 8.12.2 do not enforce it. No `+hello` permission is required.
+
+ioredis 6 changes three defaults. They apply to every connection of this package:
+
+- `keepAlive` is now 30000 ms (it was 0).
+- `protocol` is now 3 (it was 2).
+- `maintNotifications` is now `"auto"`. This applies to standalone and Sentinel connections. ioredis 6.1.1 sets it to `"disabled"` on every Cluster data connection.
+
+Sentinel connections now also use the protocol. The package does not set these options. Verify them again when you change the ioredis version.
+
 ## Production Redis Configuration
 
 Redis must use `maxmemory-policy=noeviction`; evicting arbitrary BullMQ keys can corrupt queue behavior. Redis data must also be durable. For self-managed Redis, BullMQ recommends Append Only File (AOF) persistence, commonly with writes flushed once per second. For managed Redis, enable the provider's durable persistence and backup features appropriate to the job-loss tolerance of the deployment.

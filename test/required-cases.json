@@ -1,6 +1,7 @@
 {
-  "_comment": "Live test names (node:test names, and Playwright spec titles without tags) that must pass, per tier. A skip or a missing case fails the tier. full = ci + full. deployments are the Docker matrix, full only.",
+  "_comment": "Live test names (node:test names, and Playwright spec titles without tags) that must pass, per tier. A skip or a missing case fails the tier. full = ci + full. deployments are the Docker matrix, full only; a Redis deployment passes only when its RESP3 socket case also passed (scripts/run-deployment-tests.js).",
   "ci": [
+    "redis: a worker and an events reader idle for longer than 10 seconds still work",
     "redis: manual acknowledgement completes a BullMQ job through bullmq job",
     "postgres: manual acknowledgement completes a BullMQ job through bullmq job",
     "redis: telemetry records producer and consumer spans and job metrics, and nothing when off",
@@ -108,6 +109,7 @@
     "postgres: scheduler lifecycle example flow upserts, changes, limits and removes a scheduler",
     "redis only: worker and producer recover after Redis restarts",
     "redis only: a node deployed during an outage shows disconnected, a closed node stays silent, and the survivor recovers",
+    "redis: a bullmq cmd node deployed while Redis is down serves an add when Redis is exposed before the startup INFO has failed",
     "PostgreSQL backend: manual acknowledgement round-trips a job through the Node-RED nodes",
     "PostgreSQL backend: a redeploy performs no schema change",
     "PostgreSQL backend: migrations off against a schema at 0004 warns, at each deploy, and the node still works",

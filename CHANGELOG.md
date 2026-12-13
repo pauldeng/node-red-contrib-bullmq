@@ -2,6 +2,10 @@
 
 All notable changes to this package are documented here.
 
+## Unreleased
+
+- Upgraded to ioredis 6.1.1 (from 5.11.1), pinned exactly. ioredis 6 uses RESP3 by default; the package does not set `protocol`. Redis 5 falls back to RESP2. ioredis 6 also changes the defaults `keepAlive` (0 to 30000 ms) and `maintNotifications` (now `"auto"` on standalone and Sentinel connections; ioredis 6.1.1 disables it on Cluster data connections), and Sentinel connections now use the protocol. See docs/CONNECTIONS.md.
+
 ## 3.0.0 - 2026-12-13
 
 - Upgraded to BullMQ 6.7.14 (from 6.3.1), pinned exactly. The shutdown workarounds for an unreachable Redis were re-checked against the 6.7.14 source and still apply.

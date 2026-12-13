@@ -22,6 +22,7 @@ const {
 const { startNodeRed } = require("./helpers/node-red");
 const {
   BOUNDED_RETRY,
+  CLIENT_LIST_UNSUPPORTED,
   connectedPostgresObserver,
   readyRedisObserver,
 } = require("./helpers/stores");
@@ -126,7 +127,7 @@ async function externalEventsObserver() {
   }
   return readyRedisObserver(
     createRedisConnection({ kind, startupNodes, options }, require("ioredis")),
-    { prefix: config.prefix },
+    { prefix: config.prefix, blocked: 3 },
   );
 }
 
@@ -415,6 +416,358 @@ test(
       assert.equal(counts.payload.failed, 3);
     } finally {
       await nr.stop();
+    }
+  },
+);
+
+// ioredis 6 negotiates RESP3 by default and the package never sets `protocol`. CLIENT LIST shows
+// what each package-owned socket negotiated, on every Redis topology: the producer, the worker
+// and its blocking duplicate, the events client and its blocking reader, and the FlowProducer.
+// One deployed flow, built up in four stages on four queues so each stage's sockets are the
+// sockets of the nodes added in it. A separate admin connection (named below) lists the sockets
+// of every data node; it, replica links and Sentinel monitoring links are not package sockets.
+const ADMIN_NAME = "resp-admin";
+// ioredis opens a short-lived Cluster slot-refresh connection with protocol 2 on purpose
+// (cluster/index.js getInfoFromNode) and names it so. It is the only socket left out. Every
+// other new socket, including a client whose last command is `cluster|info`, must be RESP3.
+const CLUSTER_REFRESHER = "ioredis-cluster(refresher)";
+
+async function packageSockets(client) {
+  const rows = [];
+  for (const dataNode of client.nodes ? client.nodes("all") : [client]) {
+    for (const line of (await dataNode.client("LIST")).split("\n")) {
+      if (line) {
+        const field = (key) =>
+          line.match(new RegExp(`(?:^| )${key}=(\\S*)`))?.[1];
+        rows.push({
+          key: `${dataNode.options.host}:${dataNode.options.port}:${field("id")}`,
+          name: field("name"),
+          cmd: field("cmd"),
+          flags: field("flags"),
+          resp: field("resp"),
+        });
+      }
+    }
+  }
+  return rows.filter(
+    (row) =>
+      !row.name.startsWith(ADMIN_NAME) &&
+      !row.name.startsWith("sentinel-") &&
+      !/[SM]/.test(row.flags),
+  );
+}
+
+test(
+  "redis deployment: every package socket negotiates RESP3",
+  {
+    skip:
+      !enabled || (process.env.BULLMQ_BACKEND || "redis") !== "redis"
+        ? "needs a Redis deployment"
+        : false,
+    timeout: 180000,
+  },
+  async (t) => {
+    const base = `resp3-${process.env.BULLMQ_DEPLOYMENT_NAME || "external"}-${process.pid}`;
+    const $ = scope("resp");
+    const config = normalizeQueueConfig(
+      externalQueueNode(base),
+      externalCredentials(),
+    );
+    const { kind, startupNodes, options } = buildRedisDescriptor(
+      config,
+      "producer",
+    );
+    const adminOptions = kind === "cluster" ? options.redisOptions : options;
+    adminOptions.connectionName = ADMIN_NAME;
+    if (kind === "cluster") {
+      options.clusterRetryStrategy = BOUNDED_RETRY;
+    }
+    adminOptions.retryStrategy = BOUNDED_RETRY;
+    const admin = createRedisConnection(
+      { kind, startupNodes, options },
+      require("ioredis"),
+    );
+    const observer = await readyRedisObserver(admin, {
+      prefix: config.prefix,
+      blocked: 2,
+    });
+    let nr;
+    const queueNode = (name) => ({
+      ...externalQueueNode(name, $("queue")),
+      credentials: externalCredentials(),
+    });
+    const cmd = through($, "cmd", { type: "bullmq cmd", queue: $("queue") });
+    const run = [
+      {
+        id: $("run"),
+        type: "bullmq run",
+        queue: $("queue"),
+        completionMode: "immediate",
+        concurrency: 1,
+        wires: [[$("run-out")]],
+      },
+      debug($("run-out")),
+    ];
+    const events = [
+      {
+        id: $("events"),
+        type: "bullmq events",
+        queue: $("queue"),
+        events: "completed,delayed",
+        wires: [[$("events-out")]],
+      },
+      debug($("events-out")),
+    ];
+    const flowNode = through($, "flow", {
+      type: "bullmq flow",
+      queue: $("queue"),
+    });
+    // Each stage deploys a new flow on a new queue, so the sockets that are new since just
+    // before the deploy (by node and CLIENT LIST id) are that stage's own. ioredis's named
+    // Cluster slot refresher is left out (see CLUSTER_REFRESHER). Every other new socket must be
+    // RESP3, and each role must have its socket.
+    const roleSockets = {
+      producer: (row) => /^eval(sha)?$/.test(row.cmd),
+      "worker blocking": (row) => /^(bzpopmin|blmove)$/.test(row.cmd),
+      "events reader": (row) => row.cmd === "xread",
+      flow: (row) => row.cmd === "exec",
+    };
+    let before = new Set();
+    // CLIENT LIST may be unsupported (AWS MemoryDB): the functional steps still run.
+    let listSupported = true;
+    const markBefore = async () => {
+      try {
+        const rows = await packageSockets(admin);
+        before = new Set(rows.map((row) => row.key));
+        // CLIENT LIST has the resp field from Redis 7.0. MemoryDB on Redis OSS 6.2 lists
+        // clients without it, so the protocol check is not possible there.
+        if (
+          process.env.BULLMQ_DEPLOYMENT_NAME === "memorydb" &&
+          rows.some((row) => row.resp === undefined)
+        ) {
+          listSupported = false;
+          t.diagnostic("CLIENT LIST is unsupported here: no resp field");
+        }
+      } catch (err) {
+        if (!CLIENT_LIST_UNSUPPORTED.test(err.message)) {
+          throw err;
+        }
+        listSupported = false;
+        t.diagnostic(`CLIENT LIST is unsupported here: ${err.message}`);
+      }
+    };
+    // `another` causes one more event (a second job). A role socket may be missing in the
+    // first snapshot because a blocked read is between two calls; the extra event proves the
+    // loop ran again, and the snapshot is taken once more. No polling.
+    const expectRoles = async (stage, minimums, another) => {
+      if (!listSupported) {
+        return;
+      }
+      const snapshot = async () =>
+        (await packageSockets(admin)).filter(
+          (row) =>
+            !before.has(row.key) && !row.name.startsWith(CLUSTER_REFRESHER),
+        );
+      // Every eligible socket of EVERY snapshot must be RESP3, so a socket that closes
+      // between the two snapshots is still checked. The retry only serves role presence.
+      const snapshots = [await snapshot()];
+      const short = () =>
+        Object.entries(minimums).some(
+          ([role, min]) =>
+            snapshots.at(-1).filter(roleSockets[role]).length < min,
+        );
+      if (another && short()) {
+        await another();
+        snapshots.push(await snapshot());
+      }
+      const fresh = snapshots.at(-1);
+      const detail = JSON.stringify(
+        snapshots.map((rows) =>
+          rows.map(({ name, cmd, flags, resp }) => ({
+            name,
+            cmd,
+            flags,
+            resp,
+          })),
+        ),
+      );
+      for (const [role, min] of Object.entries(minimums)) {
+        const sockets = fresh.filter(roleSockets[role]);
+        assert.ok(
+          sockets.length >= min,
+          `${stage}: expected at least ${min} ${role} socket(s), saw ${sockets.length}: ${detail}`,
+        );
+      }
+      for (const socket of snapshots.flat()) {
+        assert.equal(
+          socket.resp,
+          "3",
+          `${stage}: socket name=${socket.name} cmd=${socket.cmd}: ${detail}`,
+        );
+      }
+      return fresh;
+    };
+    const completed = (jobId, after) =>
+      nr.waitFor(
+        "debug",
+        (d) =>
+          d.id === $("events-out") &&
+          d.msg.topic === "completed" &&
+          String(d.msg.payload.jobId) === jobId,
+        { ms: 15000, after },
+      );
+    const ran = (jobId, after) =>
+      nr.waitFor(
+        "debug",
+        (d) => d.id === $("run-out") && d.msg.job?.id === jobId,
+        { ms: 15000, after },
+      );
+    const live = (queue) =>
+      proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: {
+          isLive: (name) => observer.isLive(name),
+          close: async () => {},
+        },
+        queue,
+      });
+    try {
+      nr = await startNodeRed();
+      // The producer.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-1`), cmd));
+      await request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "p",
+        jobopts: { jobId: "j1" },
+      });
+      await expectRoles("producer", { producer: 1 });
+
+      // Adds the worker and its blocking duplicate: a second add-capable socket and one
+      // blocked read.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-2`), cmd, run));
+      let mark = nr.mark();
+      await Promise.all([
+        ran("j2", mark),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "p",
+          jobopts: { jobId: "j2" },
+        }),
+      ]);
+      const workerStage = await expectRoles(
+        "worker",
+        { producer: 2, "worker blocking": 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            ran("j2b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j2b" },
+            }),
+          ]);
+        },
+      );
+      // Adds the events client (an idle socket) and its blocking reader.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-3`), cmd, run, events));
+      await live(`${base}-3`);
+      mark = nr.mark();
+      await Promise.all([
+        completed("j3", mark),
+        ran("j3", mark),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "p",
+          jobopts: { jobId: "j3" },
+        }),
+      ]);
+      const eventsStage = await expectRoles(
+        "events",
+        { producer: 2, "worker blocking": 1, "events reader": 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            completed("j3b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j3b" },
+            }),
+          ]);
+        },
+      );
+      // QueueEvents holds two connections. Its blocking duplicate is the named reader: BullMQ
+      // names it `...:qe`. Its original client sends no command of its own, so it is told
+      // apart only on a single node, where it adds an unnamed idle socket (the ready check).
+      // A Cluster client opens no data socket until it sends a command, so there the reader's
+      // name is the attribute to check.
+      assert.ok(
+        !eventsStage || eventsStage.some((row) => row.name.endsWith(":qe")),
+        `events: the QueueEvents reader connection is not named: ${JSON.stringify(eventsStage)}`,
+      );
+      const unnamed = (rows) => rows.filter((row) => row.name === "").length;
+      if (kind !== "cluster" && eventsStage && workerStage) {
+        assert.ok(
+          unnamed(eventsStage) >= unnamed(workerStage) + 1,
+          `events: the idle events client socket is missing: ${JSON.stringify(eventsStage)}`,
+        );
+      }
+
+      // Adds the FlowProducer.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-4`), cmd, run, events, flowNode));
+      await live(`${base}-4`);
+      mark = nr.mark();
+      const [, , reply] = await Promise.all([
+        completed("flow-child", mark),
+        completed("flow-parent", mark),
+        request(nr, $, "flow", {
+          payload: {
+            name: "parent",
+            queueName: `${base}-4`,
+            data: { payload: "pp" },
+            opts: { jobId: "flow-parent" },
+            children: [
+              {
+                name: "child",
+                queueName: `${base}-4`,
+                data: { payload: "cc" },
+                opts: { jobId: "flow-child" },
+              },
+            ],
+          },
+        }),
+      ]);
+      assert.equal(reply.payload.job.id, "flow-parent");
+      await expectRoles(
+        "flow",
+        { producer: 2, "worker blocking": 1, "events reader": 1, flow: 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            completed("j4b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j4b" },
+            }),
+          ]);
+        },
+      );
+    } finally {
+      try {
+        await nr?.stop();
+      } finally {
+        await observer.close();
+      }
+    }
+    if (!listSupported) {
+      t.skip(
+        "CLIENT LIST is unsupported on this deployment; the protocol check was skipped",
+      );
     }
   },
 );
