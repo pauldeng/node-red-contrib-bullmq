@@ -14,12 +14,12 @@ There are three tiers.
 
 Run `npm run profile` before a release. It measures the CPU and allocation use of `bull-queue.js` and `lib/` on both backends. It prints the top items. It is local only and is not part of a tier.
 
-A tier fails in two cases besides a test that fails:
+The `test:ci` and `test:full` runners also check the manifest and the Playwright run directory:
 
 - **Manifest.** `test/required-cases.json` lists the live test names that each tier must pass. A skipped case is a failure. A missing case is also a failure. If Docker is not available, the live tests skip and the tier fails. The runner checks the Docker matrix for each deployment.
-- **Teardown.** If the Playwright run leaves its run directory behind, a container was not removed, and the tier fails.
+- **Teardown.** If the Playwright run directory still exists after the run, the tier fails. The supervisor keeps the directory if it cannot remove a container.
 
-Coverage never fails a tier. `c8 report --all` prints a table for `bull-queue.js` and `lib/`. If it fails, the runner prints a warning. `scripts/check-editor-coverage.js` prints line coverage for each editor script, or "editor coverage unavailable", and always exits 0. The coverage hooks in `test/playwright/editor.spec.js` log a failure and the test continues. There is no percentage threshold.
+The runner treats coverage report failures as warnings. `c8 report --all` prints a table for `bull-queue.js` and `lib/`. If it fails, the runner prints a warning. `scripts/check-editor-coverage.js` prints line coverage or `unavailable` for each editor script. If there is no report, it prints `editor coverage unavailable`. It exits with status 0 in all these cases. The coverage hooks in `test/playwright/editor.spec.js` log a failure and the test continues. There is no percentage threshold.
 
 The full tier sets two flags. `BULLMQ_INTEGRATION_FULL=1` enables the Redis restart case. `BULLMQ_INTEGRATION_POSTGRES=1` enables the two PostgreSQL suites.
 
@@ -118,7 +118,7 @@ Editor changes need Playwright coverage. Run:
 npm run test:playwright
 ```
 
-`npm run test:playwright` runs the whole suite. `npx playwright test --grep @smoke` runs the ci subset. The subset tests the definition load, a config dialog, and one toggle. The tests in `editor.spec.js` (only that file) record Chromium JS coverage on a best-effort basis, with `reportAnonymousScripts: true`, because Node-RED injects the editor scripts dynamically.
+`npm run test:playwright` runs the whole suite. `npx playwright test --grep @smoke` runs the ci subset. The subset tests the definition load, a config dialog, and one toggle. Only `editor.spec.js` records editor coverage. It uses `reportAnonymousScripts: true` to include the scripts that Node-RED injects. If a coverage hook fails, it prints a warning and the test continues.
 
 Cover deployment field visibility, credential persistence, TLS fields, and edit dialogs for all node types. `test/playwright/editor.spec.js` also asserts these items:
 
@@ -135,7 +135,7 @@ If the supervisor cannot remove a container, it reports the container by name, f
 
 Visual inspection is a local step. Never run it in CI. If `UI_SCREENSHOT_DIR` is set, `ui.spec.js` writes a masked screenshot at each key step. `ui-shots.spec.js` captures every node dialog and help at three window sizes.
 
-Run the screenshots when `git diff --stat $(git merge-base origin/master HEAD)` touches `bull-queue.html`, `test/playwright/`, `playwright.config.js` or `icons/`, or when `package-lock.json` changes the `node-red` or `@playwright/test` version. Set `UI_SCREENSHOT_DIR` to a fresh directory outside the repository, run `npm run test:playwright`, and look at the images. If the screenshot run needs the teardown check, run the full tier (`npm run test:full`) with `UI_SCREENSHOT_DIR` set.
+Run `git diff --stat $(git merge-base origin/master HEAD)`. Take screenshots if the diff shows changes to `bull-queue.html`, `test/playwright/`, `playwright.config.js` or `icons/`. Also take screenshots if `package-lock.json` shows a new version of `node-red` or `@playwright/test`. Set `UI_SCREENSHOT_DIR` to a new directory outside the repository. Run `npm run test:playwright`. Examine the screenshots. If the screenshot run needs the teardown check, run the full tier (`npm run test:full`) with `UI_SCREENSHOT_DIR` set.
 
 The browser suite works on Linux and macOS only. On Windows, Playwright force-kills its web server, so the containers are not removed.
 

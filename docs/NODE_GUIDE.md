@@ -176,8 +176,8 @@ A child job in the tree that does not set `opts.jobId` gets a UUID as its job id
 
 ## Performance Tips
 
-The code of this package uses a small part of the CPU time of each job: about 1.4 % in a local test with 20 000 jobs. Most of the time goes to BullMQ, the Redis or PostgreSQL client, and Node-RED. These settings have a larger effect:
+In a local test with 20 000 jobs, this package used about 1.4 % of the non-idle time in the V8 CPU profile of Node-RED. These settings can affect throughput:
 
-- **Concurrency**: Increase **Concurrency** on `bullmq run` until the worker host or the backend is fully used. This setting has the largest effect on throughput.
-- **Payload size**: Keep job data small. BullMQ stores and reads the full data for each job. Put large content in a file or a database, and put only its reference in the job.
+- **Concurrency**: Increase **Concurrency** on `bullmq run` in steps. After each change, measure how many jobs the worker completes each second. A global concurrency or rate limit on the queue can also limit throughput.
+- **Payload size**: Keep job data small. BullMQ stores and reads the full data for each job. Put large data in a file or a database. Put only the reference to the data in the job.
 - **Output wires**: Connect each output to one node where possible. Node-RED copies the message for each additional wire.

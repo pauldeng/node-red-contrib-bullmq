@@ -15,7 +15,7 @@
 
 Update [CONNECTIONS.md](CONNECTIONS.md). Update the live config tests in `test/integration-standalone.test.js` (a rejected config node, a tolerated setting, a producer that fails fast). Update `test/connections.test.js` for the Redis descriptors that no local store can show. If the Docker deployment matrix is available, run it (see [TESTING.md](TESTING.md)). It covers the Redis topologies and both PostgreSQL fixtures.
 
-Check on both backends each change that touches shared connection code. The backends divide ownership differently. This package creates Redis connections. BullMQ owns PostgreSQL connections. `test/connections.test.js` pins the Redis descriptors and options that no local store can show. `npm run test:integration` runs the backend-neutral flows against both stores.
+Check on both backends each change that touches shared connection code. The backends divide ownership differently. This package creates Redis connections. BullMQ owns PostgreSQL connections. `test/connections.test.js` checks directly the Redis descriptors and options that no local store can show. `npm run test:integration` runs the backend-neutral flows against both stores.
 
 ## Scheduler Changes
 

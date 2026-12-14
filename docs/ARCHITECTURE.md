@@ -101,11 +101,11 @@ Both actions require the acknowledgement for `msg.bull.ackId`. They therefore re
 
 ## Complexity decisions
 
-These decisions come from measuring the package's own loops. The cost of BullMQ, ioredis and pg is out of scope.
+The measurements in this section cover loops in this package. The cost of BullMQ, ioredis and pg is out of scope.
 
-- `AcknowledgementRegistry.rejectByRunNode` stays a scan. A call scans N open acknowledgements. Measured on Node 26: 0.11 ms at N = 1 000 and 1.1 ms at N = 10 000. It runs once when a run node closes. An index `Map<runNodeId, Set<ackId>>` adds a second structure that you must keep in step with `create` and `settle`.
-- `dispatchStopAndRemoveAllJobs` stays sequential. It makes S sequential `removeJobScheduler` calls, in list order. Measured against Redis 8.12.2 on loopback: 100 schedulers in 42 ms and 1 000 in 438 ms. The command is one admin action. Parallel removal changes the order of the removals and the failure point, and puts S commands in the connection at once. The time on PostgreSQL was not measured.
-- The acknowledgement id is `crypto.randomUUID()`. The id is the only credential for the job lock that `bullmq job` uses, and `Math.random()` is not a secret source. The id stays opaque in the docs, and no code reads its parts.
-- The event filter parse stays. It is O(E) for each deploy, with E < 20.
-- `serializeFlowJob` stays. It is O(T), with a recursion depth equal to the tree depth. A flow tree is not deep in practice.
+- `AcknowledgementRegistry.rejectByRunNode` scans the open acknowledgements. It runs once when a run node closes. On Node.js 26, a scan took 0.11 ms for 1 000 entries and 1.1 ms for 10 000. The registry has no index by run node ID. If you add one, update it when the registry adds or removes an entry.
+- `dispatchStopAndRemoveAllJobs` calls `removeJobScheduler` for each scheduler, one at a time, in list order. A Redis 8.12.2 loopback test removed 100 schedulers in 42 ms and 1 000 schedulers in 438 ms. The measurements cover Redis only. The command is one admin action. With parallel removal, schedulers can disappear in a different order, and other removals can continue after one fails. The connection can also have many removal commands in progress at the same time.
+- The registry generates the acknowledgement ID with `crypto.randomUUID()`. The `bullmq job` node uses the ID to find the registry entry. The entry holds the BullMQ lock token, so the ID must not be easy to guess. `Math.random()` is not a secure random source. The docs treat the ID as opaque, and no code reads its parts.
+- The `bullmq events` node parses its event filter when it starts. The parse time increases in proportion to the length of the filter text. The default filter has 17 event names.
+- `serializeFlowJob` time increases in proportion to the number of jobs in the flow tree. The recursion depth equals the depth of the tree. A flow tree is not deep in practice.
 - `withFlowJobDefaults` merges the retention defaults once for each queue name, not once for each job.

@@ -1063,7 +1063,7 @@ return msg;</pre>
   </ul>
 
   <h3>PostgreSQL</h3>
-  <p>On the PostgreSQL backend, this node can skip some events when many jobs finish at the same time. BullMQ gives no warning when this occurs. Do not use this node to count jobs. To count processed jobs, count the output of <code>bullmq run</code> (Immediate completion) or of the <code>bullmq job</code> node that completes each job (Manual acknowledgement). The <code>getJobCounts</code> command counts only the jobs that the queue still keeps.</p>
+  <p>On the PostgreSQL backend, this node can skip some events when many jobs finish at the same time. BullMQ gives no warning when this occurs. Do not use this node to count jobs. If <b>Completion</b> is <b>Immediate</b>, count the <code>bullmq run</code> messages to measure job starts. If <b>Completion</b> is <b>Manual acknowledgement</b>, count the <code>bullmq job</code> messages from the <code>complete</code> action to measure completion requests. The <code>getJobCounts</code> command counts only the jobs that the queue still keeps.</p>
 
   <h3>Example</h3>
   <p>Set <b>Events</b> to <code>completed, failed, delayed, deduplicated, progress</code> and wire the node to a debug node to inspect queue activity.</p>

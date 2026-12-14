@@ -38,13 +38,13 @@
 - `test/helpers/stores.js`: local Redis and PostgreSQL integration fixtures and backend adapters.
 - `test/helpers/node-red.js`: starts a real Node-RED child process. It deploys flows through the admin API. It records debug, status and deploy events from `/comms`, and logs from the stdout and stderr of the child.
 - `test/helpers/flows.js`: flow builders (`flow`, `debug`, `inject`, `httpIn`, `catchNode`, `complete`, `check`) for that harness.
-- `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session. Tests with the `@smoke` tag form the ci subset. `editor.spec.js` alone collects raw V8 editor coverage into `coverage/editor-raw`, best-effort (a failure logs and the test continues).
+- `test/playwright/editor.spec.js`: editor dialog behavior in a real Node-RED browser session. Tests with the `@smoke` tag form the ci subset. Only `editor.spec.js` collects editor coverage, into `coverage/editor-raw`. If a coverage hook fails, it prints a warning and the test continues.
 - `test/required-cases.json`: the live test names that must pass in each tier. A skipped or absent case fails the tier.
 
 ## Deployment Test Fixtures
 
-- `scripts/run-tier.js`: the `test:ci` and `test:full` tier runner. It has the stages, the runtime coverage report with c8 (never a gate), and the manifest check.
-- `scripts/check-editor-coverage.js`: prints coverage of the script bodies in `bull-queue.html`. It is print-only and always exits 0.
+- `scripts/run-tier.js`: the `test:ci` and `test:full` tier runner. It runs the test stages and checks the manifest. It uses c8 to report runtime coverage for information only.
+- `scripts/check-editor-coverage.js`: prints coverage of the script bodies in `bull-queue.html`. The script prints line coverage or `unavailable` for each editor script. It exits with status 0.
 - `scripts/profile.js`: local CPU and memory profile of a real Node-RED flow on Redis and PostgreSQL (`npm run profile`). CI does not run it.
 - `scripts/run-deployment-tests.js`: Docker and optional MemoryDB deployment runner. If `BULLMQ_DEPLOYMENT_RESULTS` is set, it writes the results of each deployment to that location.
 - `test/deployments/single-noauth/`: standalone Redis without auth.
