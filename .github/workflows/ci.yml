@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  CACHE_VERSION: v1
+  CACHE_VERSION: v2
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

@@ -1,6 +1,6 @@
 {
   "name": "@pauldeng/node-red-contrib-bullmq",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "BullMQ job queue nodes for Node-RED, backed by Redis or PostgreSQL",
   "main": "bull-queue.js",
   "files": [

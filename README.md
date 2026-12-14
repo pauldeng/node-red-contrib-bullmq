@@ -8,7 +8,7 @@
 
 Node-RED nodes for BullMQ job queues, backed by Redis or PostgreSQL.
 
-This package targets BullMQ 6.7.14 and Node-RED 5. Version 2 is a breaking release. It uses only the BullMQ v6 node names, commands, and Job Scheduler inputs.
+This package targets BullMQ 6.7.14 and Node-RED 5. Version 3 is a breaking release. It uses only the BullMQ v6 node names, commands, and Job Scheduler inputs.
 
 ## Installation
 

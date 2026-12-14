@@ -1,6 +1,6 @@
 # Migration Guide
 
-Package 2.0.0 is a breaking BullMQ v6 release. It does not register the old Bull node types. It does not accept the old command, job-id, or repeatable-job aliases. The package does not migrate existing Bull v4 and BullMQ v5 queue data.
+Package 2.0.0 is a breaking BullMQ v6 release. For an upgrade from 2.x, see [2.x to 3.0.0](#2x-to-300). It does not register the old Bull node types. It does not accept the old command, job-id, or repeatable-job aliases. The package does not migrate existing Bull v4 and BullMQ v5 queue data.
 
 ## Before Upgrading
 
@@ -68,12 +68,13 @@ Use `pattern`, not `cron`, and `tz`, not `utc`.
 - Flow children without an explicit `opts.jobId` receive UUIDs, not incremental numeric ids.
 - The default event filter includes `retries-exhausted`.
 
-## The `pg` Driver (3.0.0)
+## 2.x to 3.0.0
 
-Package 3.0.0 installs `pg` (exact version 8.23.1) with the package. You do not install it separately. If you installed `pg` yourself in the Node-RED user directory, you can remove it.
+Package 3.0.0 keeps the 2.0.0 node types, commands and message shapes. Most flows that run on 2.0.0 need no change. One exception: on PostgreSQL, `getJobCounts` on a paused queue now counts a waiting job as `waiting`, so a flow that checks that value can behave differently. The upgrade needs these steps.
 
-## PostgreSQL Schema (3.0.0)
-
-Package 3.0.0 uses BullMQ 6.7.14. If **Migrations** is on, the first connection updates the schema. If **Migrations** is off, apply all BullMQ 6.7.14 migrations before you deploy package 3.0.0. BullMQ accepts the older schema without an error. But existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and migration 0006 adds `deduplication.reschedule`. If you do not apply them, each node that connects to an older schema writes a warning that names the schema, the latest applied migration, and the latest shipped migration. To stop the warning, do the steps in [docs/CONNECTIONS.md](CONNECTIONS.md#migrations).
+1. **Use Node.js 24 or later.** The package needs `node >= 24`. Node.js 22 is no longer supported. CI tests Node.js 24.0.0 and 26.x.
+2. **Remove a separate `pg` install (optional).** Package 3.0.0 installs `pg` (exact version 8.23.1) with the package. You do not install it separately. If you installed `pg` yourself in the Node-RED user directory, you can remove it.
+3. **Know the new Redis client.** The package uses ioredis 6.1.1. It uses RESP3 by default. Redis 5 falls back to RESP2. The package does not set `protocol`. The tested Redis ACLs need no extra `+hello` permission. If a Redis server returns `NOPERM` for `HELLO 3`, the connection fails. See [docs/CONNECTIONS.md](CONNECTIONS.md).
+4. **Migrate the PostgreSQL schema.** Package 3.0.0 uses BullMQ 6.7.14. It adds the migrations `0003_dedup_stale_key` to `0013_get_range_ascending`. If **Migrations** is on, the first connection updates the schema. If **Migrations** is off, apply all BullMQ 6.7.14 migrations before you deploy package 3.0.0. Run the migration with BullMQ 6.7.14: install package 3.0.0 first (do not deploy yet), or use a separate BullMQ 6.7.14 install. The migration steps of package 2.0.0 use BullMQ 6.3.1 and stop at `0002`. Make sure that the migration record reaches `0013` before you deploy with **Migrations** off. BullMQ accepts the older schema without an error. But existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released, and migration 0006 adds `deduplication.reschedule`. Without migration 0013, `getJobs` can select incorrect jobs when you request an ascending range of waiting or active jobs. We recommend that you turn **Migrations** on. If you do not apply the migrations, each node that connects to an older schema writes a warning that names the schema, the latest applied migration, and the latest shipped migration. To migrate and stop the warning, do the steps in [docs/CONNECTIONS.md](CONNECTIONS.md#migrations).
 
 After you update the flows, run them against a non-production Redis deployment. Do this before you upgrade production.

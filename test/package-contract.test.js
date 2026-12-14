@@ -14,7 +14,7 @@ function read(relativePath) {
 // K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.name, "@pauldeng/node-red-contrib-bullmq");
-  assert.equal(packageJson.version, "2.0.0");
+  assert.equal(packageJson.version, "3.0.0");
   assert.equal(packageJson.main, "bull-queue.js");
   assert.equal(
     packageJson.description,

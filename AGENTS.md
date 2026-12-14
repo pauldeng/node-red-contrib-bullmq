@@ -1,6 +1,6 @@
 # Agent Guide
 
-BullMQ v6 job queue nodes for Node-RED, backed by Redis or PostgreSQL. Version 2 is a breaking API with no Bull v4 or BullMQ v5 compatibility aliases.
+BullMQ v6 job queue nodes for Node-RED, backed by Redis or PostgreSQL. Version 3 is a breaking release with no Bull v4 or BullMQ v5 compatibility aliases.
 
 ## Before Any Change
 
