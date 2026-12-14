@@ -74,7 +74,7 @@ Package 3.0.0 keeps the 2.0.0 node types, commands and message shapes. Most flow
 
 1. **Use Node.js 24 or later.** The package needs `node >= 24`. Package 3.0.0 does not support Node.js 22. CI tests Node.js 24.0.0 and 26.x.
 2. **Remove a separate `pg` installation (optional).** Package 3.0.0 installs `pg` (exact version 8.23.1) with the package. You do not install it separately. If you installed `pg` yourself in the Node-RED user directory, you can remove it.
-3. **Redis connections.** The package uses ioredis 6.1.1. It uses RESP3 by default. ioredis uses RESP2 when it connects to Redis 5. The package does not set `protocol`.
+3. **Redis connections.** The package uses ioredis 6.2.0. It uses RESP3 by default. ioredis uses RESP2 when it connects to Redis 5. The package does not set `protocol`.
 
    The tested Redis ACLs need no extra `+hello` permission. If a Redis server returns `NOPERM` for `HELLO 3`, the connection fails. See [docs/CONNECTIONS.md](CONNECTIONS.md).
 

@@ -42,7 +42,7 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.dependencies?.bull, undefined);
   assert.equal(packageJson.dependencies?.["sprintf-js"], undefined);
   assert.equal(packageJson.dependencies?.bullmq, "6.7.14");
-  assert.equal(packageJson.dependencies?.ioredis, "6.1.1");
+  assert.equal(packageJson.dependencies?.ioredis, "6.2.0");
   assert.equal(
     packageLock.packages?.["node_modules/bullmq"]?.version,
     "6.7.14",
@@ -66,12 +66,9 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   );
   assert.equal(
     packageLock.packages?.["node_modules/ioredis"]?.version,
-    "6.1.1",
+    "6.2.0",
   );
-  assert.equal(
-    packageLock.packages?.["node_modules/ioredis"]?.version,
-    "6.1.1",
-  );
+  assert.equal(packageLock.packages?.[""]?.dependencies?.ioredis, "6.2.0");
   assert.equal(
     packageLock.packages?.["node_modules/bullmq/node_modules/ioredis"],
     undefined,

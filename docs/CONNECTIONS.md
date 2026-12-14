@@ -117,7 +117,7 @@ The shared TLS fields apply. If you enable **TLS**, the package builds the `ssl`
 
 ## Redis Protocol And ioredis Defaults
 
-This package uses ioredis 6.1.1, pinned exactly. The package never sets the ioredis `protocol` option. ioredis 6 uses RESP3 by default and starts each connection with `HELLO 3`. The data connections of this package use RESP3: producer, worker, worker blocking, events client, events reader, and FlowProducer. On Redis Cluster, ioredis also opens a short-lived slot refresher connection (named `ioredis-cluster(refresher)`) with RESP2. The tests do not check that connection.
+This package uses ioredis 6.2.0, pinned exactly. The package never sets the ioredis `protocol` option. ioredis 6 uses RESP3 by default and starts each data connection with `HELLO 3`. The data connections of this package use RESP3: producer, worker, worker blocking, events client, events reader, and FlowProducer. On Redis Cluster, ioredis also opens a short-lived slot refresher connection (named `ioredis-cluster(refresher)`) with RESP2. The tests do not check that connection.
 
 This holds on single, Cluster, and Sentinel deployments, with and without TLS. The Docker deployment tests check it with `CLIENT LIST` (`resp=3`). The baseline was ioredis 5.11.1. It used RESP2 (`resp=2`) on the same sockets, on the same seven Redis topologies.
 
@@ -127,9 +127,9 @@ ioredis 6 changes three defaults. They apply to every connection of this package
 
 - `keepAlive` is now 30000 ms (it was 0).
 - `protocol` is now 3 (it was 2).
-- `maintNotifications` is now `"auto"`. This applies to standalone and Sentinel connections. ioredis 6.1.1 sets it to `"disabled"` on every Cluster data connection.
+- `maintNotifications` is now `"auto"`. This applies to standalone and Sentinel connections. ioredis 6.2.0 sets it to `"disabled"` on every Cluster data connection.
 
-ioredis 6.1.1 uses RESP3 by default for Sentinel discovery connections, as well as for Redis data connections. The package does not set these options. The TLS switches control encryption separately. Verify them again when you change the ioredis version.
+ioredis 6.2.0 uses RESP3 by default for Sentinel discovery connections, as well as for Redis data connections. The package does not set these options. The TLS switches control encryption separately. Verify them again when you change the ioredis version.
 
 ## Production Redis Configuration
 
