@@ -75,6 +75,10 @@ A config node that supplies `bullmq cmd`, `bullmq run`, `bullmq events`, and `bu
 
 Two causes share this message, because node-postgres uses one timeout for both. Either the server is unreachable, or the pool is full and the caller waited 10 seconds for a free connection. If the database is healthy, suspect contention. Raise **Pool Max** only after you observe sustained pool waits. Worker **Concurrency** does not need a pool of the same size, because each operation releases its client. After any increase, check the total against `max_connections`.
 
+## `bullmq events` Misses Events On PostgreSQL
+
+On the PostgreSQL backend, `bullmq events` can skip some events when many jobs finish at the same time. BullMQ gives no warning when this occurs. In a local test with 20 000 jobs at concurrency 10, the node received 15 299 `completed` events. Redis gave all 20 000. Do not use `bullmq events` to count jobs on PostgreSQL. To count processed jobs, count the output of `bullmq run` (Immediate completion) or of the `bullmq job` node that completes each job (Manual acknowledgement). The `getJobCounts` command counts only the jobs that the queue still keeps (see Keep Completed and Keep Failed).
+
 ## PostgreSQL Events Table Keeps Growing
 
 This is expected, and this package cannot fix it. The PostgreSQL adapter of BullMQ ignores the `maxEvents` trim argument, so event rows accumulate while the queue is in use. If a flow uses `bullmq events`, prune the table outside BullMQ.

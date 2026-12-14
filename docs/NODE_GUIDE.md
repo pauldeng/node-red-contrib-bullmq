@@ -173,3 +173,11 @@ return msg;
 ```
 
 A child job in the tree that does not set `opts.jobId` gets a UUID as its job id. BullMQ v6 no longer assigns incremental numeric ids. If the flow depends on a stable or predictable id, set `opts.jobId` on the child.
+
+## Performance Tips
+
+The code of this package uses a small part of the CPU time of each job: about 1.4 % in a local test with 20 000 jobs. Most of the time goes to BullMQ, the Redis or PostgreSQL client, and Node-RED. These settings have a larger effect:
+
+- **Concurrency**: Increase **Concurrency** on `bullmq run` until the worker host or the backend is fully used. This setting has the largest effect on throughput.
+- **Payload size**: Keep job data small. BullMQ stores and reads the full data for each job. Put large content in a file or a database, and put only its reference in the job.
+- **Output wires**: Connect each output to one node where possible. Node-RED copies the message for each additional wire.
