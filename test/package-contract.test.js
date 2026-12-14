@@ -342,7 +342,7 @@ test("GitHub community templates collect actionable reports", () => {
     "Database server",
     "Database version",
     "Valkey",
-    "Reproducing Node-RED flow",
+    "Node-RED flow that shows the problem",
   ]) {
     assert.ok(bug.includes(text), `must include ${text}`);
   }

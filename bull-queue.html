@@ -420,52 +420,52 @@
 </script>
 
 <script type="text/html" data-help-name="bullmq-queue-server">
-  <p>Configures the BullMQ queue name and the backend connection shared by the BullMQ nodes. BullMQ v6 can store queues in either Redis or PostgreSQL; pick one per config node with <b>Backend</b>.</p>
+  <p>Configures the BullMQ queue name and the backend connection that the BullMQ nodes share. BullMQ v6 can store queues in Redis or PostgreSQL. Use <b>Backend</b> to choose one for each config node.</p>
   <p>The <code>pg</code> driver is installed with this package. Do not install it separately.</p>
   <p>API reference: <a href="https://docs.bullmq.io/api/classes/v6.Queue.html" target="_blank" rel="noopener noreferrer">Queue</a> and <a href="https://docs.bullmq.io/api/interfaces/v6.QueueOptions.html" target="_blank" rel="noopener noreferrer">QueueOptions</a>.</p>
 
   <h3>Tabs</h3>
   <p>The dialog has three tabs. <b>Connection</b> holds the queue name, the backend, and the connection. <b>Security</b> holds the credentials and TLS. <b>Advanced</b> holds the other settings. The dialog opens on the first tab. A red dot on a tab label shows that the tab holds a setting that is not valid. Settings that do not apply to the chosen backend or deployment stay hidden.</p>
-  <p>An environment variable can set a checkbox. Write the value as <code>${NAME}</code> or <code>$(NAME)</code>. The dialog shows an undetermined box, and the rows that depend on it (the TLS rows, the telemetry rows) stay visible. The dialog keeps the reference when you save. If you click the box, the reference is replaced by true or false.</p>
+  <p>An environment variable can set a checkbox. Write the value as <code>${NAME}</code> or <code>$(NAME)</code>. The dialog shows an undetermined box, and the rows that depend on it (the TLS rows, the telemetry rows) stay visible. The dialog keeps the reference when you save. If you click the box, the dialog replaces the reference with true or false.</p>
 
   <h3>Options</h3>
   <ul>
-    <li><b>Queue</b> (Connection tab): BullMQ queue name. All producer, worker, event, and flow nodes that select this config use this queue name unless a BullMQ flow child specifies another <code>queueName</code>.</li>
-    <li><b>Backend</b> (Connection tab): Where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options. The <code>pg</code> driver is installed with this package.</li>
+    <li><b>Queue</b> (Connection tab): The BullMQ queue name. The producer, worker, and event nodes that select this config use this queue name. A <code>bullmq flow</code> node does not fill in a queue name. Each job in the flow tree supplies its own <code>queueName</code>.</li>
+    <li><b>Backend</b> (Connection tab): The place where BullMQ stores this queue. <code>Redis</code> keeps the Redis topology, key prefix, and Redis database options below. <code>PostgreSQL</code> replaces them with the database options. The <code>pg</code> driver is installed with this package.</li>
     <li><b>Deployment</b> (Connection tab): Redis topology. Use <code>Standalone Redis</code> for one Redis endpoint, <code>Redis Cluster / AWS MemoryDB</code> for cluster-compatible endpoints, or <code>Redis Sentinel</code> for Sentinel discovery.</li>
     <li><b>Host</b> (Connection tab): Standalone Redis host, or the PostgreSQL server host name or IP address.</li>
-    <li><b>Port</b> (Connection tab): Standalone Redis port, or the PostgreSQL port. The defaults are <code>6379</code> for Redis and <code>5432</code> for PostgreSQL. While the dialog is open, switching <b>Backend</b> preserves a separate value for each backend so a custom port is never overwritten.</li>
-    <li><b>Cluster Nodes</b> (Connection tab): Comma or newline separated cluster seed nodes such as <code>redis-a:6379, redis-b:6379</code>. AWS MemoryDB cluster configuration endpoints are entered here.</li>
-    <li><b>Sentinels</b> (Connection tab): Comma or newline separated Sentinel endpoints such as <code>sentinel-a:26379, sentinel-b:26379</code>.</li>
+    <li><b>Port</b> (Connection tab): Standalone Redis port, or the PostgreSQL port. The defaults are <code>6379</code> for Redis and <code>5432</code> for PostgreSQL. While the dialog is open, if you change <b>Backend</b>, the dialog keeps a separate value for each backend. The dialog does not overwrite a custom port.</li>
+    <li><b>Cluster Nodes</b> (Connection tab): Cluster seed nodes. Separate them with commas or new lines. Example: <code>redis-a:6379, redis-b:6379</code>. Enter AWS MemoryDB cluster configuration endpoints here.</li>
+    <li><b>Sentinels</b> (Connection tab): Sentinel endpoints. Separate them with commas or new lines. Example: <code>sentinel-a:26379, sentinel-b:26379</code>.</li>
     <li><b>Master</b> (Connection tab): Sentinel master name, for example <code>mymaster</code>.</li>
     <li><b>Database</b> (Advanced tab): Redis database number for standalone or Sentinel data connections. Cluster and MemoryDB deployments use Redis database <code>0</code>.</li>
-    <li><b>Database Name</b> (Connection tab): PostgreSQL database that holds the BullMQ schema. Distinct from the Redis <b>Database</b> number above, which is an index rather than a name. Left blank, node-postgres falls back to the <code>PGDATABASE</code> environment variable and then to the operating-system user name, as it does for a blank <b>Username</b> with <code>PGUSER</code>.</li>
-    <li><b>Schema</b> (Advanced tab): PostgreSQL schema for BullMQ's tables. Defaults to <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
-    <li><b>Pool Max</b> (Advanced tab): Maximum PostgreSQL connections in each pool. Blank uses the default of <code>2</code>; <code>0</code> is rejected, since a pool that can never hand out a connection cannot run a queue. BullMQ builds one pool per queue, worker, event listener, and flow producer; workers and event listeners also hold one extra <code>LISTEN</code> connection each. A config node feeding all four therefore costs up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default and raise it only when observed pool waits justify the extra server connections; worker <b>Concurrency</b> does not require a one-to-one pool size.</li>
-    <li><b>Migrations</b> (Advanced tab): Creates and updates BullMQ's PostgreSQL schema when connecting. On by default. Turn it off where the database user is not allowed to change the schema, and apply BullMQ's migrations separately. A missing schema is reported as an error. An older schema gives a warning in the Debug sidebar each time a node connects. The queue runs, but features from newer migrations do not work. To migrate, turn this on once, or run <code>runMigrations(client, schema)</code> from the <code>bullmq</code> package with a user that can change the schema (see <a href="https://docs.bullmq.io/guide/postgresql#migrations" target="_blank">the BullMQ guide</a>). For example, <code>deduplication.reschedule</code> needs migration 0006.</li>
-    <li><b>Username</b> (Security tab): Redis ACL username, or the PostgreSQL user. Leave empty to use the client's backend default; this is also correct for Redis servers that only use a password.</li>
-    <li><b>Password</b> (Security tab): Password for data connections, for either backend. Stored as a Node-RED credential.</li>
+    <li><b>Database Name</b> (Connection tab): The PostgreSQL database that holds the BullMQ schema. It is not the Redis <b>Database</b> number above, which is an index and not a name. If this field is blank, node-postgres uses the <code>PGDATABASE</code> environment variable and then the operating-system user name. For a blank <b>Username</b>, node-postgres does the same with <code>PGUSER</code>.</li>
+    <li><b>Schema</b> (Advanced tab): PostgreSQL schema for the BullMQ tables. The default is <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
+    <li><b>Pool Max</b> (Advanced tab): Maximum PostgreSQL connections in each pool. A blank field uses the default of <code>2</code>. The runtime rejects <code>0</code>, because a pool that can never give a connection cannot run a queue. BullMQ builds one pool for each queue, worker, event listener, and flow producer. Each worker and event listener also holds one extra <code>LISTEN</code> connection. A config node that feeds all four therefore uses up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default. Increase it only if the pool waits that you observe justify the extra server connections. Worker <b>Concurrency</b> does not need a one-to-one pool size.</li>
+    <li><b>Migrations</b> (Advanced tab): Creates and updates the BullMQ PostgreSQL schema when the node connects. It is on by default. Turn it off if the database user cannot change the schema. Then apply the BullMQ migrations separately. If the schema is missing, the node reports an error. If the schema is old, the node shows a warning in the Debug sidebar each time a node connects. The queue runs, but features from newer migrations do not work. To migrate, turn this on once. Or run <code>runMigrations(client, schema)</code> from the <code>bullmq</code> package with a user that can change the schema. Guide: <a href="https://docs.bullmq.io/guide/postgresql#migrations" target="_blank">the BullMQ guide</a>. For example, <code>deduplication.reschedule</code> needs migration 0006.</li>
+    <li><b>Username</b> (Security tab): Redis ACL username, or the PostgreSQL user. Leave empty to use the client's backend default. This is also correct for Redis servers that use only a password.</li>
+    <li><b>Password</b> (Security tab): Password for data connections, for either backend. Node-RED stores it as a credential.</li>
     <li><b>Sentinel User</b> (Security tab): Redis ACL username for Sentinel discovery connections when Sentinels require separate credentials.</li>
-    <li><b>Sentinel Pass</b> (Security tab): Password for Sentinel discovery connections. Stored as a Node-RED credential.</li>
+    <li><b>Sentinel Pass</b> (Security tab): Password for Sentinel discovery connections. Node-RED stores it as a credential.</li>
     <li><b>TLS</b> (Security tab): Enables TLS for data connections on either backend. Use this for AWS MemoryDB, any Redis deployment that requires encrypted data connections, and PostgreSQL servers that require SSL. <b>Verify TLS</b>, <b>TLS Server Name</b>, <b>CA</b>, <b>Client Cert</b>, and <b>Client Key</b> apply to both.</li>
     <li><b>Sentinel TLS</b> (Security tab): Enables TLS for Sentinel discovery connections.</li>
-    <li><b>Verify TLS</b> (Security tab): Rejects certificates that cannot be verified. Keep enabled in production unless you intentionally use a private test certificate.</li>
-    <li><b>TLS Server Name</b> (Security tab): Optional server name used for certificate validation when it differs from the host value. For PostgreSQL, node-postgres uses the connection host when it is a hostname and honors this override only when <b>Host</b> is a literal IP address.</li>
-    <li><b>CA</b> (Security tab): PEM certificate authority text for validating private backend certificates. Stored as a Node-RED credential.</li>
-    <li><b>Client Cert</b> (Security tab): PEM client certificate for mutual TLS deployments. Stored as a Node-RED credential.</li>
-    <li><b>Client Key</b> (Security tab): PEM client private key for mutual TLS deployments. Stored as a Node-RED credential.</li>
-    <li><b>Prefix</b> (Advanced tab): BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues may use different tags, but prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow. A hash tag is the part in braces. Redis puts all keys with the same tag on one cluster node. Example: <code>{bull}</code>. Guide: <a href="https://docs.bullmq.io/bull/patterns/redis-cluster" target="_blank" rel="noopener noreferrer">Redis Cluster</a>.</li>
-    <li><b>Keep Completed</b> / <b>Keep Failed</b> (Advanced tab; labeled <b>Completed</b> and <b>Failed</b>): Queue-level auto-removal, applied as BullMQ <code>defaultJobOptions</code>. Each keeps that many of the newest jobs in the state and removes older ones. Leaving a field blank keeps every job, which is BullMQ's own default and grows backend storage without bound, so blank is only appropriate when something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For <code>bullmq flow</code>, per-queue <code>msg.flowopts.queuesOptions</code> defaults and then each job's <code>opts</code> take precedence. To remove old jobs later, use the <code>clean</code> command of <code>bullmq cmd</code>. Guide: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a>.</li>
-    <li><b>Telemetry</b> (Advanced tab): Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances using <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency and must be installed separately (<code>npm install bullmq-otel</code>) before enabling this switch. This node does not start or configure an OpenTelemetry SDK or exporter; the host Node-RED process owns that (for example NODE_OPTIONS auto-instrumentation, or an SDK bootstrapped from Node-RED's <code>settings.js</code>). When no OpenTelemetry provider is registered, <code>bullmq-otel</code> simply no-ops rather than erroring. Install an OpenTelemetry SDK in the Node-RED process first. Guide: <a href="https://docs.bullmq.io/guide/telemetry" target="_blank" rel="noopener noreferrer">telemetry</a>.</li>
+    <li><b>Verify TLS</b> (Security tab): Rejects certificates that the node cannot verify. Keep it enabled in production, unless you use a private test certificate on purpose.</li>
+    <li><b>TLS Server Name</b> (Security tab): Optional server name for certificate validation, if it differs from the host value. For PostgreSQL, node-postgres uses the connection host when it is a hostname. It uses this override only when <b>Host</b> is a literal IP address.</li>
+    <li><b>CA</b> (Security tab): PEM certificate authority text for validating private backend certificates. Node-RED stores it as a credential.</li>
+    <li><b>Client Cert</b> (Security tab): PEM client certificate for mutual TLS deployments. Node-RED stores it as a credential.</li>
+    <li><b>Client Key</b> (Security tab): PEM client private key for mutual TLS deployments. Node-RED stores it as a credential.</li>
+    <li><b>Prefix</b> (Advanced tab): BullMQ key prefix. Redis Cluster and MemoryDB prefixes must contain a hash tag such as <code>{bull}</code>. Independent queues can use different tags. The prefixes in one flow tree or bulk flow batch must contain the same hash tag for atomic operations. Each worker must use the exact prefix assigned to its queue in that flow. A hash tag is the part in braces. Redis puts all keys with the same tag on one cluster node. Example: <code>{bull}</code>. Guide: <a href="https://docs.bullmq.io/bull/patterns/redis-cluster" target="_blank" rel="noopener noreferrer">Redis Cluster</a>.</li>
+    <li><b>Keep Completed</b> / <b>Keep Failed</b> (Advanced tab, labeled <b>Completed</b> and <b>Failed</b>): Queue-level auto-removal. BullMQ applies it as <code>defaultJobOptions</code>. Each option keeps that many of the newest jobs in the state and removes older jobs. If you leave a field blank, BullMQ keeps every job. This is the default of BullMQ. It grows backend storage without bound. Use a blank field only if something else prunes the queue. <code>msg.jobopts</code> overrides these defaults for <code>bullmq cmd</code>. For one <code>bullmq flow</code> tree, the node applies these defaults first. Then it applies the <code>msg.flowopts.queuesOptions</code> defaults of the queue. Then BullMQ applies the <code>opts</code> of the job. For an array, <code>bullmq flow</code> ignores <code>msg.flowopts</code>. It copies these defaults into the <code>opts</code> of each job, and a value that is already in <code>opts</code> wins, including <code>0</code> and <code>false</code>. To remove old jobs later, use the <code>clean</code> command of <code>bullmq cmd</code>. Guide: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a>.</li>
+    <li><b>Telemetry</b> (Advanced tab): Enables OpenTelemetry tracing for this queue's <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> instances with <a href="https://www.npmjs.com/package/bullmq-otel" target="_blank" rel="noopener noreferrer">bullmq-otel</a>. Off by default. <code>bullmq-otel</code> is an optional dependency. Before you enable this switch, install it separately with <code>npm install bullmq-otel</code>. This node does not start or configure an OpenTelemetry SDK or exporter. The host Node-RED process owns the SDK and the exporter, for example through NODE_OPTIONS auto-instrumentation or an SDK that Node-RED's <code>settings.js</code> starts. If no OpenTelemetry provider is registered, <code>bullmq-otel</code> does nothing and raises no error. Install an OpenTelemetry SDK in the Node-RED process first. Guide: <a href="https://docs.bullmq.io/guide/telemetry" target="_blank" rel="noopener noreferrer">telemetry</a>.</li>
     <li><b>Service Name</b> (Advanced tab): Tracer and meter name reported to OpenTelemetry. Leave blank to use the <b>Queue</b> name.</li>
-    <li><b>Metrics</b> (Advanced tab): Enables OpenTelemetry metrics in addition to tracing. A <code>MeterProvider</code> must be registered with the host process before this queue is first used, otherwise metrics are dropped. For metrics scraping without any OpenTelemetry stack, the <code>bullmq cmd</code> node's <code>msg.cmd</code> <code>exportPrometheusMetrics</code> is a zero-dependency alternative.</li>
+    <li><b>Metrics</b> (Advanced tab): Enables OpenTelemetry metrics in addition to traces. Register a <code>MeterProvider</code> with the host process before this queue is first used. If you do not, OpenTelemetry drops the metrics. To get Prometheus metrics without an OpenTelemetry stack, use the <code>exportPrometheusMetrics</code> value of <code>msg.cmd</code> on the <code>bullmq cmd</code> node. It has no dependencies.</li>
   </ul>
 
   <h3>Example</h3>
   <p>For local Redis, set <b>Queue</b> to <code>email-jobs</code>, <b>Deployment</b> to <code>Standalone Redis</code>, <b>Host</b> to <code>localhost</code>, and <b>Port</b> to <code>6379</code>.</p>
-  <p>For local PostgreSQL, set <b>Backend</b> to <code>PostgreSQL</code>, <b>Host</b> to <code>localhost</code>, <b>Port</b> to <code>5432</code>, <b>Database Name</b> to <code>bullmq</code>, and leave <b>Schema</b>, <b>Pool Max</b>, and <b>Migrations</b> at their defaults. <b>Deployment</b>, <b>Prefix</b>, and the Redis <b>Database</b> number do not apply.</p>
-  <p>For AWS MemoryDB, set <b>Deployment</b> to <code>Redis Cluster / AWS MemoryDB</code>, enter the cluster endpoint in <b>Cluster Nodes</b>, enable <b>TLS</b>, keep <b>Verify TLS</b> enabled, and use <code>{bull}</code> as <b>Prefix</b>.</p>
-  <p>Redis must use <code>maxmemory-policy=noeviction</code> and durable persistence; BullMQ recommends Append Only File (AOF) for self-managed Redis. Job data is stored in clear text, so avoid sensitive payloads or encrypt sensitive fields before adding a job. Bull v4 Redis queue data is not automatically migrated to BullMQ.</p>
+  <p>For local PostgreSQL, set <b>Backend</b> to <code>PostgreSQL</code>, <b>Host</b> to <code>localhost</code>, <b>Port</b> to <code>5432</code>, and <b>Database Name</b> to <code>bullmq</code>. Keep <b>Schema</b>, <b>Pool Max</b>, and <b>Migrations</b> at their default values. <b>Deployment</b>, <b>Prefix</b>, and the Redis <b>Database</b> number do not apply.</p>
+  <p>For AWS MemoryDB, set <b>Deployment</b> to <code>Redis Cluster / AWS MemoryDB</code>. Enter the cluster endpoint in <b>Cluster Nodes</b>. Enable <b>TLS</b> and keep <b>Verify TLS</b> enabled. Use <code>{bull}</code> as <b>Prefix</b>.</p>
+  <p>Redis must use <code>maxmemory-policy=noeviction</code> and durable persistence. BullMQ recommends Append Only File (AOF) for self-managed Redis. BullMQ stores job data in clear text. Do not use sensitive payloads, or encrypt sensitive fields before you add a job. BullMQ does not migrate Bull v4 Redis queue data automatically.</p>
 </script>
 
 <script type="text/html" data-template-name="bullmq cmd">
@@ -480,7 +480,7 @@
 </script>
 
 <script type="text/html" data-help-name="bullmq cmd">
-  <p>Executes BullMQ producer and queue-administration commands from an input message.</p>
+  <p>Runs BullMQ producer and queue-administration commands from an input message.</p>
   <p>API reference: <a href="https://docs.bullmq.io/api/classes/v6.Queue.html" target="_blank" rel="noopener noreferrer">Queue</a>, <a href="https://docs.bullmq.io/api/classes/v6.Queue.html#add" target="_blank" rel="noopener noreferrer">Queue.add</a>, <a href="https://docs.bullmq.io/api/types/v6.JobsOptions.html" target="_blank" rel="noopener noreferrer">JobsOptions</a>, <a href="https://docs.bullmq.io/api/types/v6.DeduplicationOptions.html" target="_blank" rel="noopener noreferrer">DeduplicationOptions</a>, <a href="https://docs.bullmq.io/api/classes/v6.Queue.html#setglobalratelimit" target="_blank" rel="noopener noreferrer">Queue.setGlobalRateLimit</a>, and <a href="https://docs.bullmq.io/api/classes/v6.Queue.html#upsertjobscheduler" target="_blank" rel="noopener noreferrer">Queue.upsertJobScheduler</a>.</p>
 
   <h3>Options</h3>
@@ -491,12 +491,12 @@
 
   <h3>Input message</h3>
   <ul>
-    <li><code>msg.cmd</code>: Command name. Defaults to <code>add</code>. Common commands include <code>add</code>, <code>addBulk</code>, <code>getJob</code>, <code>getJobs</code>, <code>removeJob</code>, <code>retryJob</code>, <code>getDelayed</code>, <code>getDelayedCount</code>, <code>promoteJob</code>, <code>getPrioritized</code>, <code>changePriority</code>, <code>setGlobalRateLimit</code>, <code>removeGlobalRateLimit</code>, <code>upsertJobScheduler</code>, <code>removeJobScheduler</code>, <code>isPaused</code>, <code>isMaxed</code>, and <code>getVersion</code>.</li>
-    <li><code>msg.payload</code>: Job data for <code>add</code> when <code>msg.jobData</code> is not set. For some commands it carries command parameters, such as <code>{ "max": 2, "duration": 1000 }</code> for <code>setGlobalRateLimit</code>. <code>isPaused</code> and <code>isMaxed</code> return a boolean; <code>getVersion</code> returns BullMQ's queue metadata version string (for example <code>bullmq:6.7.14</code>), not the Redis server version.</li>
-    <li><code>msg.timestamp</code>: Optional bound for <code>getDelayedCount</code>, as a whole number of epoch milliseconds (0 or more) or as a <code>Date</code> at or after 1970-01-01T00:00:00Z. The command counts only the delayed jobs due strictly before this time, overdue jobs included. A job due at exactly this time is not counted. On Redis, this is exact only for times before September 2039. Without it, or with <code>null</code>, the command counts every delayed job. The reply in <code>msg.payload</code> is a number. Any other value is rejected, for example a fraction or a negative number.</li>
-    <li><code>msg.jobName</code>: BullMQ job name for <code>add</code>. Defaults to <code>default</code>.</li>
+    <li><code>msg.cmd</code>: Command name. The default is <code>add</code>. Common commands include <code>add</code>, <code>addBulk</code>, <code>getJob</code>, <code>getJobs</code>, <code>removeJob</code>, <code>retryJob</code>, <code>getDelayed</code>, <code>getDelayedCount</code>, <code>promoteJob</code>, <code>getPrioritized</code>, <code>changePriority</code>, <code>setGlobalRateLimit</code>, <code>removeGlobalRateLimit</code>, <code>upsertJobScheduler</code>, <code>removeJobScheduler</code>, <code>isPaused</code>, <code>isMaxed</code>, and <code>getVersion</code>.</li>
+    <li><code>msg.payload</code>: Job data for <code>add</code> when <code>msg.jobData</code> is not set. For some commands it carries command parameters, such as <code>{ "max": 2, "duration": 1000 }</code> for <code>setGlobalRateLimit</code>. <code>isPaused</code> and <code>isMaxed</code> return a boolean. <code>getVersion</code> returns BullMQ's queue metadata version string (for example <code>bullmq:6.7.14</code>), not the Redis server version.</li>
+    <li><code>msg.timestamp</code>: Optional bound for <code>getDelayedCount</code>, as a whole number of epoch milliseconds (0 or more) or as a <code>Date</code> at or after 1970-01-01T00:00:00Z. The command counts only the delayed jobs due strictly before this time. This includes overdue jobs. The command does not count a job due at exactly this time. On Redis, this is exact only for times before September 2039. Without it, or with <code>null</code>, the command counts every delayed job. The reply in <code>msg.payload</code> is a number. The command rejects any other value, for example a fraction or a negative number.</li>
+    <li><code>msg.jobName</code>: BullMQ job name for <code>add</code>. The default is <code>default</code>.</li>
     <li><code>msg.jobData</code>: Full job data object for <code>add</code>. When set, it takes precedence over <code>msg.payload</code>.</li>
-    <li><code>msg.jobopts</code>: BullMQ job options for <code>add</code>, including <code>delay</code>, <code>priority</code>, <code>deduplication</code>, <code>attempts</code>, <code>backoff</code>, and <code>removeOnComplete</code>. Repeat options are rejected; use <code>upsertJobScheduler</code>.</li>
+    <li><code>msg.jobopts</code>: BullMQ job options for <code>add</code>, such as <code>delay</code>, <code>priority</code>, <code>deduplication</code>, <code>attempts</code>, <code>backoff</code>, and <code>removeOnComplete</code>. The command rejects repeat options. Use <code>upsertJobScheduler</code>.</li>
     <li><code>msg.jobopts.deduplication</code>: Deduplication options. While the deduplication id is active, a second <code>add</code> with the same <code>id</code> does not create a job. BullMQ emits a <code>deduplicated</code> event instead. After the id expires (<code>ttl</code>), a same-id <code>add</code> creates a job. With <code>replace: true</code>, BullMQ creates the new job, removes the delayed job, and emits <code>deduplicated</code>. The options are:
       <ul>
         <li><code>id</code>: The deduplication id. Required.</li>
@@ -620,15 +620,15 @@ return msg;</pre>
   pattern: "0 0 1 1 *",
   immediately: true
 }</pre></li>
-    <li><code>offset</code>: Shifts the <code>every</code> slots. Keep it below <code>every</code>. Without <code>startDate</code>, a positive <code>offset</code> makes the first job run at the first time after now that is a multiple of <code>every</code> plus <code>offset</code>. It has no effect on <code>pattern</code>. Example: <code>{ every: 10000, offset: 3000 }</code>.</li>
+    <li><code>offset</code>: Shifts the <code>every</code> slots. Keep it below <code>every</code>. For a new <code>every</code> scheduler without <code>startDate</code>, a positive <code>offset</code> makes the first job due at the earliest time after now that equals <code>(n × every) + offset</code>, where <code>n</code> is a whole number. Example: <code>{ every: 10000, offset: 3000 }</code> gives the slots 3, 13, 23 seconds and so on in each minute. It has no effect on <code>pattern</code>.</li>
   </ul>
   <p>BullMQ v6 removed the <code>paused</code> job state, so <code>getJobCounts</code> no longer includes a <code>paused</code> key in its result.</p>
 
   <h3>Cron patterns</h3>
   <p>BullMQ reads <code>msg.repeat.pattern</code> with <a href="https://github.com/harrisiirak/cron-parser" target="_blank" rel="noopener noreferrer">cron-parser</a>. A pattern has 5 or 6 fields. A 6-field pattern starts with an optional seconds field. The order is second, minute, hour, day of month, month, day of week.</p>
   <ul>
-    <li><code>*/10 * * * * *</code> is scheduled every 10 seconds.</li>
-    <li><code>0 30 9 * * 1-5</code> is scheduled at 09:30:00 on weekdays.</li>
+    <li><code>*/10 * * * * *</code> schedules a job every 10 seconds.</li>
+    <li><code>0 30 9 * * 1-5</code> schedules a job at 09:30:00 on weekdays.</li>
   </ul>
   <p>Set <code>tz</code>. Without <code>tz</code>, the pattern uses the time zone of the Node-RED server. Quartz syntax is different. In cron-parser, <code>?</code> means the same as <code>*</code>, Monday is <code>1</code>, and Sunday is <code>0</code> or <code>7</code>. In Quartz, Sunday is <code>1</code>. Use day names (<code>MON-FRI</code>) to avoid the mistake. A Quartz year field does not work.</p>
   <p>A time is a schedule, not a guarantee. BullMQ adds the next job when the current job starts. A busy worker can skip slots.</p>
@@ -645,10 +645,13 @@ msg.template = {
   data: { payload: "daily" }
 };
 return msg;</pre>
-  <p>To see the next run time, send <code>msg.cmd = "getJobScheduler"</code> with the same <code>msg.schedulerId</code>. The time is in <code>msg.payload.next</code>, in epoch milliseconds. The <a href="https://www.nodecron.com/cron-tester.html" target="_blank" rel="noopener noreferrer">nodecron tester</a> reads a 6-field expression (seconds first) back in plain English. It does not show run times. When BullMQ rejects a pattern, this node reports an error. If no Catch node handles the error, the error shows in the Debug sidebar and the Node-RED log. If a Catch node handles the error, the error goes only to the Catch nodes and is not logged. To see the error in both places, wire the Catch node to a Debug node. In the Debug node, set <b>Output</b> to <code>msg.error.message</code>. Then select <b>debug window</b> and <b>system console</b>. Guide: <a href="https://docs.bullmq.io/guide/job-schedulers/repeat-strategies" target="_blank" rel="noopener noreferrer">repeat strategies</a>.</p>
+  <p>To see the next run time, send <code>msg.cmd = "getJobScheduler"</code> with the same <code>msg.schedulerId</code>. The time is in <code>msg.payload.next</code>, in epoch milliseconds. The <a href="https://www.nodecron.com/cron-tester.html" target="_blank" rel="noopener noreferrer">nodecron tester</a> describes a 6-field expression (seconds first) in plain English. It does not show run times.</p>
+  <p>When BullMQ rejects a pattern, this node reports an error. If no Catch node handles the error, the error shows in the Debug sidebar and the Node-RED log. If a Catch node handles the error, the error goes only to the Catch nodes. Node-RED does not log it.</p>
+  <p>To see the error in both places, wire the Catch node to a Debug node. In the Debug node, set <b>Output</b> to <code>msg.error.message</code>. Then select <b>debug window</b> and <b>system console</b>. Guide: <a href="https://docs.bullmq.io/guide/job-schedulers/repeat-strategies" target="_blank" rel="noopener noreferrer">repeat strategies</a>.</p>
 
   <h3>Retries</h3>
-  <p><code>attempts</code> is the total number of tries. <code>backoff</code> is the wait before each retry. A number gives a fixed wait in milliseconds. The backoff type <code>exponential</code> doubles the wait each time, as in the example. With <code>attempts: 3</code>, a failing job runs 3 times and fails after the third. A retry happens only when the job fails. A <code>bullmq run</code> node in Immediate mode completes the job when it sends the message. To retry a failed step later in the flow, use <b>Completion</b> <code>Manual acknowledgement</code> and wire the error path to a <code>bullmq job</code> node with <b>Action</b> <code>fail</code>. Wire the success path to a <code>bullmq job</code> node with <b>Action</b> <code>complete</code>, or the job times out and runs again. Guide: <a href="https://docs.bullmq.io/guide/retrying-failing-jobs" target="_blank" rel="noopener noreferrer">retrying failing jobs</a>.</p>
+  <p><code>attempts</code> is the total number of tries. <code>backoff</code> is the wait before each retry. A number gives a fixed wait in milliseconds. The backoff type <code>exponential</code> doubles the wait each time, as in the example. With <code>attempts: 3</code>, a failing job runs 3 times and fails after the third. A retry happens only when the job fails.</p>
+  <p>A <code>bullmq run</code> node in Immediate mode completes the job when it sends the message. To retry a failed step later in the flow, use <b>Completion</b> <code>Manual acknowledgement</code>. Wire the error path to a <code>bullmq job</code> node with <b>Action</b> <code>fail</code>. Wire the success path to a <code>bullmq job</code> node with <b>Action</b> <code>complete</code>. If you do not, the job fails the current attempt when Ack Timeout ends. Ack Timeout <code>0</code> waits without a limit. BullMQ runs the job again only if it has attempts left. Guide: <a href="https://docs.bullmq.io/guide/retrying-failing-jobs" target="_blank" rel="noopener noreferrer">retrying failing jobs</a>.</p>
   <pre>msg.cmd = "add";
 msg.payload = {
   url: "https://example.com"
@@ -670,7 +673,10 @@ msg.priority = 1;
 return msg;</pre>
 
   <h3>Clean old jobs</h3>
-  <p><code>clean</code> removes old jobs in one state. <code>msg.grace</code> is the minimum age in milliseconds (default <code>0</code>). <code>msg.limit</code> is the number of jobs to remove (default <code>1000</code>). <code>0</code> means no limit. BullMQ removes jobs in batches of up to 10000. With a limit of 10000 or less, it removes at most <code>msg.limit</code> jobs. With a higher limit, it can remove more. <code>msg.state</code> is <code>completed</code> (default), <code>failed</code>, <code>delayed</code>, <code>prioritized</code>, <code>wait</code> (or <code>waiting</code>) or <code>active</code>. Do not use <code>paused</code>. Do not clean <code>active</code> on PostgreSQL. It counts <code>msg.grace</code> from the enqueue time, ignores the job lock, and can remove a job that a worker is running. Redis skips locked jobs. <code>msg.payload</code> holds the ids of the removed jobs. <code>clean</code> does not remove a job scheduler or its next job; use <code>removeJobScheduler</code>. Do not clean a queue that holds flow jobs: BullMQ can delete a parent, run it without a child's result, or remove child results that a parent still needs. <code>msg.payload</code> does not list these changes. Guides: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a> and <a href="https://docs.bullmq.io/guide/queues/removing-jobs" target="_blank" rel="noopener noreferrer">removing jobs</a>.</p>
+  <p><code>clean</code> removes old jobs in one state. <code>msg.grace</code> is the minimum age in milliseconds (default <code>0</code>). <code>msg.limit</code> is the number of jobs to remove (default <code>1000</code>). <code>0</code> means no limit.</p>
+  <p>BullMQ removes jobs in batches of up to 10000. With a limit of 10000 or less, it removes at most <code>msg.limit</code> jobs. With a higher limit, it can remove more. <code>msg.state</code> is <code>completed</code> (default), <code>failed</code>, <code>delayed</code>, <code>prioritized</code>, <code>wait</code> (or <code>waiting</code>) or <code>active</code>. Do not use <code>paused</code>. <code>msg.payload</code> holds the ids of the removed jobs.</p>
+  <p>Do not clean <code>active</code> on PostgreSQL. It counts <code>msg.grace</code> from the enqueue time, ignores the job lock, and can remove a job that a worker is running. Redis skips locked jobs. <code>clean</code> does not remove a job scheduler or its next job. To remove them, use <code>removeJobScheduler</code>.</p>
+  <p>Do not clean a queue that holds flow jobs. BullMQ can delete a parent, run it without a child's result, or remove child results that a parent still needs. <code>msg.payload</code> does not list these changes. Guides: <a href="https://docs.bullmq.io/guide/queues/auto-removal-of-jobs" target="_blank" rel="noopener noreferrer">auto removal of jobs</a> and <a href="https://docs.bullmq.io/guide/queues/removing-jobs" target="_blank" rel="noopener noreferrer">removing jobs</a>.</p>
   <pre>msg.cmd = "clean";
 // older than 1 hour
 msg.grace = 3600000;
@@ -793,34 +799,35 @@ return msg;</pre>
   <ul>
     <li><b>Name</b> (General tab): Optional label shown in the Node-RED workspace.</li>
     <li><b>Queue</b> (General tab): Queue config node used by the worker.</li>
-    <li><b>Completion</b> (General tab): <code>Immediate</code> completes the BullMQ job after the message is emitted. <code>Manual acknowledgement</code> keeps the job active until a downstream <code>bullmq job</code> node completes, fails, or updates it.</li>
+    <li><b>Completion</b> (General tab): <code>Immediate</code> completes the BullMQ job after the node emits the message. <code>Manual acknowledgement</code> keeps the job active until a downstream <code>bullmq job</code> node completes, fails, or updates it.</li>
     <li><b>Ack Timeout</b> (General tab): Maximum time in milliseconds to wait for manual acknowledgement before the node fails the active job. Set to <code>0</code> to wait indefinitely.</li>
     <li><b>Concurrency</b> (General tab): Number of jobs this worker can process at the same time.</li>
-    <li><b>Max Started Attempts</b> (Advanced tab): Maximum times one job may start processing. Defaults to <code>100</code>. BullMQ then fails the job unrecoverably, which bounds loops created by repeated <code>moveToWait</code> or <code>moveToDelayed</code> actions.</li>
+    <li><b>Max Started Attempts</b> (Advanced tab): Maximum number of times that one job can start. The default is <code>100</code>. After that, BullMQ fails the job as unrecoverable. This limits the loops that repeated <code>moveToWait</code> or <code>moveToDelayed</code> actions cause.</li>
     <li><b>Limiter Max</b> (Advanced tab): Optional worker-side rate limit count.</li>
-    <li><b>Limiter Duration</b> (Advanced tab): Optional worker-side rate limit window in milliseconds. Set with <b>Limiter Max</b>.</li>
+    <li><b>Limiter Duration</b> (Advanced tab): Optional worker-side rate limit window in milliseconds. Use it with <b>Limiter Max</b>.</li>
   </ul>
 
   <h3>Output message</h3>
   <ul>
     <li><code>msg.payload</code>: <code>job.data.payload</code> when present, otherwise the full BullMQ job data.</li>
-    <li><code>msg.job</code>: Serialized job metadata, including id, name, queue name, state-related timestamps, progress, attempts, and options.</li>
+    <li><code>msg.job</code>: Serialized job metadata, such as id, name, queue name, state-related timestamps, progress, attempts, and options.</li>
     <li><code>msg.bull</code>: Queue and acknowledgement context used by downstream <code>bullmq job</code> nodes.</li>
   </ul>
 
-  <p>BullMQ v6 removed the <code>paused</code> job state: <code>job.getState()</code> never returns <code>"paused"</code>, so a job on a paused queue reports as <code>"waiting"</code>.</p>
-  <p>Only jobs from a <b>Completion</b> <code>Manual acknowledgement</code> worker can be cancelled through <code>bullmq job</code>'s <code>cancelJob</code> and <code>cancelAllJobs</code> actions, since cancellation is scoped to <code>msg.bull.ackId</code>.</p>
+  <p>BullMQ v6 removed the <code>paused</code> job state. <code>job.getState()</code> never returns <code>"paused"</code>, so a job on a paused queue reports as <code>"waiting"</code>.</p>
+  <p>You can cancel only jobs from a <b>Completion</b> <code>Manual acknowledgement</code> worker. Use the <code>cancelJob</code> and <code>cancelAllJobs</code> actions of <code>bullmq job</code>. The cancellation is scoped to <code>msg.bull.ackId</code>.</p>
 
   <h3>Manual acknowledgement</h3>
-  <p>In manual mode, the job stays active until a <code>bullmq job</code> node settles it. If nothing settles it before <b>Ack Timeout</b>, the node fails the current attempt. BullMQ delivers the job again only if it has attempts left (see <code>attempts</code> and <b>Max Started Attempts</b>). Make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled, and BullMQ can start it again. <b>Max Started Attempts</b> stops a job that starts too many times. To give the job back, send <code>msg.cmd = "moveToWait"</code> (run again now) or <code>msg.cmd = "moveToDelayed"</code> with <code>msg.delay</code> in milliseconds (run again later) to a <code>bullmq job</code> node. Guide: <a href="https://docs.bullmq.io/guide/workers/stalled-jobs" target="_blank" rel="noopener noreferrer">stalled jobs</a>.</p>
+  <p>In manual mode, the job stays active until a <code>bullmq job</code> node settles it. If nothing settles it before <b>Ack Timeout</b>, the node fails the current attempt. BullMQ delivers the job again only if it has attempts left (see <code>attempts</code> and <b>Max Started Attempts</b>). Make the external writes of the flow safe to repeat.</p>
+  <p>A job that stays active without a lock renewal is stalled, and BullMQ can start it again. <b>Max Started Attempts</b> stops a job that starts too many times. To return the job to the queue, send one of two commands to a <code>bullmq job</code> node. Send <code>msg.cmd = "moveToWait"</code> to run the job again now. Send <code>msg.cmd = "moveToDelayed"</code> with <code>msg.delay</code> in milliseconds to run it again later. Guide: <a href="https://docs.bullmq.io/guide/workers/stalled-jobs" target="_blank" rel="noopener noreferrer">stalled jobs</a>.</p>
   <pre>msg.cmd = "moveToDelayed";
 // run again in 1 minute
 msg.delay = 60000;
 return msg;</pre>
 
   <h3>Example</h3>
-  <p>For fire-and-forget processing, use <b>Completion</b> <code>Immediate</code> and wire the output to your processing flow.</p>
-  <p>For a flow that must decide success or failure, use <b>Completion</b> <code>Manual acknowledgement</code>, wire the output to processing nodes, then wire into <code>bullmq job</code> with <b>Action</b> <code>complete</code> or <code>fail</code>.</p>
+  <p>If you do not need a success or failure result, use <b>Completion</b> <code>Immediate</code>. Wire the output to the flow that handles the job.</p>
+  <p>If the flow must decide success or failure, use <b>Completion</b> <code>Manual acknowledgement</code>. Wire the output to the nodes that handle the job. Then wire those nodes to a <code>bullmq job</code> node with <b>Action</b> <code>complete</code> or <code>fail</code>.</p>
 </script>
 
 <script type="text/javascript">
@@ -966,25 +973,25 @@ return msg;</pre>
   <h3>Options</h3>
   <ul>
     <li><b>Name</b>: Optional label shown in the Node-RED workspace.</li>
-    <li><b>Action</b>: Default job action. It can be overridden per message with <code>msg.cmd</code>.</li>
+    <li><b>Action</b>: Default job action. <code>msg.cmd</code> in a message overrides it.</li>
   </ul>
 
   <h3>Actions</h3>
   <ul>
     <li><code>complete</code>: Completes the active job. Use <code>msg.payload</code> as the return value.</li>
     <li><code>fail</code>: Fails the active job. Use <code>msg.error</code> or <code>msg.payload</code> to describe the error.</li>
-    <li><code>failUnrecoverable</code>: Fails the active job with a BullMQ unrecoverable error so retry attempts are not used.</li>
+    <li><code>failUnrecoverable</code>: Fails the active job with a BullMQ unrecoverable error so that BullMQ does not use retry attempts.</li>
     <li><code>progress</code>: Updates job progress from <code>msg.progress</code> or <code>msg.payload</code>.</li>
     <li><code>rateLimit</code>: Applies a worker rate limit delay. Use <code>msg.duration</code> as milliseconds.</li>
     <li><code>removeDeduplicationKey</code>: Removes the active job deduplication key.</li>
-    <li><code>getChildrenValues</code>: Reads completed child return values for a flow parent job.</li>
+    <li><code>getChildrenValues</code>: Reads the return values of completed children for a flow parent job.</li>
     <li><code>getFailedChildrenValues</code>: Reads failed child values for a flow parent job.</li>
-    <li><code>removeUnprocessedChildren</code>: Removes children that have not yet been processed.</li>
-    <li><code>cancelJob</code>: Cancels the active job by aborting its processor signal, which fails the job and lets the queue's normal attempts/backoff retry policy apply. Acknowledgement-scoped: it needs <code>msg.bull.ackId</code>, so it only reaches manual-completion jobs that have not yet settled. <code>msg.reason</code> sets the cancellation reason, default <code>"BullMQ job cancelled"</code>. Outputs <code>true</code> on <code>msg.payload</code>; if BullMQ reports no cancellable processor for the job, the node raises an error instead.</li>
-    <li><code>cancelAllJobs</code>: Cancels every active manual job on the same <code>bullmq run</code> node the same way as <code>cancelJob</code>. <code>msg.reason</code> sets the cancellation reason, default <code>"BullMQ job cancelled"</code>. Outputs <code>true</code> on <code>msg.payload</code>.</li>
-    <li><code>moveToWait</code>: Puts the active job back in the waiting state to be picked up again, without counting a failed attempt. Terminal for this acknowledgement.</li>
-    <li><code>moveToDelayed</code>: Delays the active job by <code>msg.delay</code> milliseconds and resumes it later, without counting a failed attempt. Terminal for this acknowledgement. Combine with <code>updateData</code> to resume from a recorded step.</li>
-    <li><code>updateData</code>: Replaces the job's stored data with <code>msg.jobData</code>, or <code>msg.payload</code> when that is absent, and survives a retry. Non-terminal, so the flow still has to settle the acknowledgement. Use it to record which step a job reached before <code>moveToDelayed</code>.</li>
+    <li><code>removeUnprocessedChildren</code>: Removes pending, unlocked child jobs.</li>
+    <li><code>cancelJob</code>: Cancels the active job. It aborts the processor signal of the job, which fails the job. The normal attempts and backoff retry policy of the queue then applies. The action is scoped to the acknowledgement. It needs <code>msg.bull.ackId</code>, so it reaches only manual-completion jobs that are not yet settled. <code>msg.reason</code> sets the cancellation reason. The default is <code>"BullMQ job cancelled"</code>. The node outputs <code>true</code> on <code>msg.payload</code>. If BullMQ reports no cancellable processor for the job, the node raises an error instead.</li>
+    <li><code>cancelAllJobs</code>: Cancels every active manual job on the same <code>bullmq run</code> node the same way as <code>cancelJob</code>. <code>msg.reason</code> sets the cancellation reason. The default is <code>"BullMQ job cancelled"</code>. The node outputs <code>true</code> on <code>msg.payload</code>.</li>
+    <li><code>moveToWait</code>: Puts the active job back in the waiting state so that a worker takes it again. This does not count as a failed attempt. This action ends this acknowledgement.</li>
+    <li><code>moveToDelayed</code>: Delays the active job by <code>msg.delay</code> milliseconds. The job runs again later. This does not count as a failed attempt. This action ends this acknowledgement. Use it with <code>updateData</code> to continue from a recorded step.</li>
+    <li><code>updateData</code>: Replaces the stored data of the job with <code>msg.jobData</code>, or with <code>msg.payload</code> if <code>msg.jobData</code> is absent. The new data stays after a retry. This action does not end the acknowledgement, so the flow must still settle it. Use it to record which step a job reached before <code>moveToDelayed</code>.</li>
   </ul>
 
   <h3>Example</h3>
@@ -1043,8 +1050,8 @@ return msg;</pre>
   <h3>Options</h3>
   <ul>
     <li><b>Name</b>: Optional label shown in the Node-RED workspace.</li>
-    <li><b>Queue</b>: Queue config node whose global events will be observed.</li>
-    <li><b>Events</b>: Comma or newline separated event names. Leave empty to subscribe to the default set. Useful events include <code>completed</code>, <code>failed</code>, <code>progress</code>, <code>delayed</code>, <code>deduplicated</code>, <code>duplicated</code>, <code>waiting</code>, <code>active</code>, and <code>retries-exhausted</code>.</li>
+    <li><b>Queue</b>: Queue config node whose global events the node subscribes to.</li>
+    <li><b>Events</b>: Event names, separated with commas or new lines. Leave empty to subscribe to the default set. Useful events include <code>completed</code>, <code>failed</code>, <code>progress</code>, <code>delayed</code>, <code>deduplicated</code>, <code>duplicated</code>, <code>waiting</code>, <code>active</code>, and <code>retries-exhausted</code>.</li>
   </ul>
   <p><code>retries-exhausted</code> is part of the default event set. A flow that leaves <b>Events</b> empty now receives this event in addition to the previous defaults.</p>
 
@@ -1102,11 +1109,11 @@ return msg;</pre>
   <h3>Input message</h3>
   <ul>
     <li><code>msg.payload</code>: One BullMQ flow tree, or an array of independent root trees added atomically with <code>FlowProducer.addBulk</code>. A root object contains <code>name</code>, <code>queueName</code>, <code>data</code>, optional <code>opts</code>, and optional <code>children</code>.</li>
-    <li><code>msg.flowopts</code>: Optional FlowProducer options applied when adding one tree. It does not apply to an array.</li>
+    <li><code>msg.flowopts</code>: Optional FlowProducer options that apply when you add one tree. It does not apply to an array.</li>
   </ul>
 
   <p>A child job without an explicit <code>opts.jobId</code> gets a UUID from BullMQ v6, not the incremental numeric id used before.</p>
-  <p>Use one tree for related parent/child jobs, including dependencies that span queues. Use an array only for independent root trees that must all be added or none added. On Redis Cluster, omit each flow job's <code>prefix</code> to use this node's prefix throughout. If prefixes are set per job, they must contain the same hash tag, and each worker must use its queue's exact prefix.</p>
+  <p>Use one tree for related parent and child jobs. This includes dependencies that span queues. Use an array only for independent root trees that you must add all together or not at all. On Redis Cluster, omit each flow job's <code>prefix</code> to use this node's prefix throughout. If you set a prefix on any job, every effective prefix in the tree must contain the same hash tag. This includes the prefix of this node. Each worker must use the exact prefix of its queue.</p>
 
   <h3>Example</h3>
   <pre>const child = {
@@ -1128,7 +1135,7 @@ return msg;</pre>
     <li><code>ignoreDependencyOnFailure</code><br>The parent runs when the other children are done. BullMQ keeps the failure of the child. Guide: <a href="https://docs.bullmq.io/guide/flows/ignore-dependency" target="_blank" rel="noopener noreferrer">ignore dependency</a>.</li>
     <li><code>removeDependencyOnFailure</code><br>The parent runs when the other children are done. BullMQ removes only the dependency. The failed child stays in its queue under its retention options. Guide: <a href="https://docs.bullmq.io/guide/flows/remove-dependency" target="_blank" rel="noopener noreferrer">remove dependency</a>.</li>
   </ul>
-  <p>Do not use <code>clean</code> or a <b>Keep Failed</b> count on a queue that holds flow jobs. BullMQ can then delete a parent, run it without a child's result, or leave it waiting for ever. Use one of the three options above to control what a failed child does.</p>
+  <p>Do not use <code>clean</code> or a <b>Keep Failed</b> count on a queue that holds flow jobs. BullMQ can then delete a parent, run it without a child's result, or leave it waiting indefinitely. Use one of the three options above to control what a failed child does.</p>
   <pre>const child = {
   name: "child-report",
   queueName: "reports",
@@ -1145,7 +1152,7 @@ msg.payload = {
 };
 return msg;</pre>
 
-  <p>The child jobs are processed before the parent job. A parent can read child results with a manual-mode <code>bullmq run</code> and a <code>bullmq job</code> action such as <code>getChildrenValues</code>.</p>
+  <p>BullMQ processes the child jobs before the parent job. A parent can read child results with a manual-mode <code>bullmq run</code> and a <code>bullmq job</code> action such as <code>getChildrenValues</code>.</p>
 </script>
 
 <script type="text/javascript">

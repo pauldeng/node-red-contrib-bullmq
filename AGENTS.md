@@ -4,10 +4,10 @@ BullMQ v6 job queue nodes for Node-RED, backed by Redis or PostgreSQL. Version 2
 
 ## Before Any Change
 
-- `docs/RULES.md` — hard constraints. Breaking one breaks a released contract or leaks a secret.
-- `docs/CHANGE_WORKFLOW.md` — the test-first loop and what to update per kind of change.
+- `docs/RULES.md` — hard constraints. If you break one, you break a released contract or leak a secret.
+- `docs/CHANGE_WORKFLOW.md` — the test-first loop and what to update for each kind of change.
 - `docs/REFERENCE_MAP.md` — which source file and which test own a given behavior.
-- `GOAL.md` — the active objective when present. Local and git-ignored, so it may not exist.
+- `GOAL.md` — the active objective, if it exists. It is a local file that git ignores, so it can be missing.
 
 ## Verify
 
@@ -15,7 +15,7 @@ BullMQ v6 job queue nodes for Node-RED, backed by Redis or PostgreSQL. Version 2
 npm test && npm run format:check && npm run lint:md
 ```
 
-All three gate CI on every pull request, so treat them as the floor for any change. Editor changes also need Playwright, and Redis deployment changes need the Docker topology matrix — commands and coverage expectations are in `docs/TESTING.md`.
+All three commands must pass in CI on every pull request. Run them for every change, as a minimum. Editor changes also need Playwright. Redis deployment changes also need the Docker topology matrix. For the commands and the expected coverage, see `docs/TESTING.md`.
 
 ## Deeper Reference
 

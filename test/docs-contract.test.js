@@ -57,7 +57,7 @@ test("README documents BullMQ migration, supported deployments, and unsupported 
     "maxmemory-policy=noeviction",
     "Append Only File",
     "clear text",
-    "Bull v4 Redis data is not automatically migrated",
+    "does not migrate Bull v4 Redis data",
   ]) {
     assert.ok(readme.includes(text), `must include ${text}`);
   }
@@ -642,7 +642,7 @@ test("maintained docs match current BullMQ runtime contracts", () => {
   assert.doesNotMatch(connections, /TLS-enabled cluster discovery/);
   assert.match(connections, /rejects unauthorized certificates by default/i);
   assert.doesNotMatch(connections, /`memorydb`.*compatibility alias/i);
-  assert.match(connections, /read only from Node-RED credentials/i);
+  assert.match(connections, /reads passwords.*only from Node-RED credentials/i);
 
   assert.doesNotMatch(troubleshooting, /msg\.jobopts\.jobId/);
   assert.doesNotMatch(release, /\.github\/workflows\/codeql\.yml/);
