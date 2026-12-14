@@ -147,32 +147,10 @@ test("telemetry default off: bullmq-otel is never required and no resource carri
   }
 });
 
-// K4: the identity of the adapter instance that Queue, Worker and FlowProducer receive. A
-// live store cannot show it; the live test shows the spans that this instance produces.
-test("telemetry enabled: Queue, Worker, and FlowProducer share one cached BullMQOtel instance", async () => {
-  const { BullMQOtel } = require("bullmq-otel");
-  const node = buildServerNode({
-    name: "telemetrycasts",
-    telemetry: true,
-    telemetryServiceName: "my-service",
-  });
-
-  const queue = node.getQueue();
-  const worker = node.createWorker(async () => {}, { autorun: false });
-  const flowProducer = node.createFlowProducer();
-
-  try {
-    assert.ok(queue.opts.telemetry instanceof BullMQOtel);
-    assert.equal(queue.opts.telemetry, worker.opts.telemetry);
-    assert.equal(queue.opts.telemetry, flowProducer.telemetry);
-  } finally {
-    await release(node, queue, worker, flowProducer);
-  }
-});
-
-// K4: how many adapter instances the config node builds. A live store cannot count a
-// discarded construction; the live test shows the spans of the instance that is shared.
-test("telemetry enabled: BullMQOtel is constructed exactly once per config node", async () => {
+// K4: how many adapter instances the config node builds, and that Queue, Worker and
+// FlowProducer share it. A live store cannot count a discarded construction; the live test
+// shows the spans of the instance that is shared.
+test("telemetry enabled: one BullMQOtel is constructed per config node and shared by Queue, Worker and FlowProducer", async () => {
   const { BullMQOtel: Real } = require("bullmq-otel");
   let constructed = 0;
   class CountingBullMQOtel extends Real {
@@ -186,7 +164,11 @@ test("telemetry enabled: BullMQOtel is constructed exactly once per config node"
   const resources = withPatchedRequire(
     () => ({ BullMQOtel: CountingBullMQOtel }),
     () => {
-      const node = buildServerNode({ name: "telemetrycasts", telemetry: true });
+      const node = buildServerNode({
+        name: "telemetrycasts",
+        telemetry: true,
+        telemetryServiceName: "my-service",
+      });
       return {
         node,
         queue: node.getQueue(),
@@ -199,6 +181,7 @@ test("telemetry enabled: BullMQOtel is constructed exactly once per config node"
 
   try {
     assert.equal(constructed, 1);
+    assert.ok(resources.queue.opts.telemetry instanceof Real);
     assert.equal(
       resources.queue.opts.telemetry,
       resources.worker.opts.telemetry,

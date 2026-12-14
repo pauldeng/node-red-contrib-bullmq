@@ -98,3 +98,14 @@ Both actions require the acknowledgement for `msg.bull.ackId`. They therefore re
 `bullmq events` wraps QueueEvents. It emits event messages with `msg.topic`, `msg.payload`, and `msg.bull` metadata.
 
 `bullmq flow` wraps FlowProducer. It serializes the parent and child tree that FlowProducer returns. For `addBulk`, it serializes the array of trees.
+
+## Complexity decisions
+
+These decisions come from measuring the package's own loops. The cost of BullMQ, ioredis and pg is out of scope.
+
+- `AcknowledgementRegistry.rejectByRunNode` stays a scan. A call scans N open acknowledgements. Measured on Node 26: 0.11 ms at N = 1 000 and 1.1 ms at N = 10 000. It runs once when a run node closes. An index `Map<runNodeId, Set<ackId>>` adds a second structure that you must keep in step with `create` and `settle`.
+- `dispatchStopAndRemoveAllJobs` stays sequential. It makes S sequential `removeJobScheduler` calls, in list order. Measured against Redis 8.12.2 on loopback: 100 schedulers in 42 ms and 1 000 in 438 ms. The command is one admin action. Parallel removal changes the order of the removals and the failure point, and puts S commands in the connection at once. The time on PostgreSQL was not measured.
+- The acknowledgement id is `crypto.randomUUID()`. The id is the only credential for the job lock that `bullmq job` uses, and `Math.random()` is not a secret source. The id stays opaque in the docs, and no code reads its parts.
+- The event filter parse stays. It is O(E) for each deploy, with E < 20.
+- `serializeFlowJob` stays. It is O(T), with a recursion depth equal to the tree depth. A flow tree is not deep in practice.
+- `withFlowJobDefaults` merges the retention defaults once for each queue name, not once for each job.

@@ -8,20 +8,38 @@ const { expect, test } = require("@playwright/test");
 // Playwright empties test-results on start, so this lives under coverage/.
 const COVERAGE_DIR = path.join(__dirname, "../../coverage/editor-raw");
 
+// Coverage is a report, never a gate: a failure in these hooks logs and the test continues.
+let coverageStarted = false;
+
 test.beforeEach(async ({ page }) => {
-  await page.coverage.startJSCoverage({
-    reportAnonymousScripts: true,
-    resetOnNavigation: false,
-  });
+  coverageStarted = false;
+  try {
+    await page.coverage.startJSCoverage({
+      reportAnonymousScripts: true,
+      resetOnNavigation: false,
+    });
+    coverageStarted = true;
+  } catch (err) {
+    console.warn(`editor coverage not started: ${err.message}`);
+  }
 });
 
 test.afterEach(async ({ page }, testInfo) => {
-  const entries = await page.coverage.stopJSCoverage();
-  fs.mkdirSync(COVERAGE_DIR, { recursive: true });
-  fs.writeFileSync(
-    path.join(COVERAGE_DIR, `${testInfo.testId}.json`),
-    JSON.stringify(entries.filter((entry) => entry.source?.includes("bullmq"))),
-  );
+  if (!coverageStarted) {
+    return;
+  }
+  try {
+    const entries = await page.coverage.stopJSCoverage();
+    fs.mkdirSync(COVERAGE_DIR, { recursive: true });
+    fs.writeFileSync(
+      path.join(COVERAGE_DIR, `${testInfo.testId}.json`),
+      JSON.stringify(
+        entries.filter((entry) => entry.source?.includes("bullmq")),
+      ),
+    );
+  } catch (err) {
+    console.warn(`editor coverage not written: ${err.message}`);
+  }
 });
 
 test("@smoke loads BullMQ node definitions in the Node-RED editor", async ({

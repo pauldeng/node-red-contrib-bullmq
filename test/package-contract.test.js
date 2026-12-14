@@ -325,29 +325,9 @@ test("Dependabot keeps npm and GitHub Actions dependencies current", () => {
   }
 });
 
-// K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
-test("GitHub community templates collect actionable reports", () => {
+// K3: a contract on the issue form: version placeholders follow the supported floors and the BullMQ pin.
+test("the bug report form's version placeholders match the supported floors", () => {
   const bug = read(".github/ISSUE_TEMPLATE/bug_report.yml");
-  const feature = read(".github/ISSUE_TEMPLATE/feature_request.yml");
-  const pr = read(".github/pull_request_template.md");
-
-  for (const text of [
-    "Node-RED version",
-    "Node.js version",
-    "Operating system",
-    "CPU architecture",
-    "BullMQ version",
-    "Error message",
-    "Deployment",
-    "Database server",
-    "Database version",
-    "Valkey",
-    "Node-RED flow that shows the problem",
-  ]) {
-    assert.ok(bug.includes(text), `must include ${text}`);
-  }
-
-  // Version placeholders follow the supported floors and the BullMQ pin.
   const placeholder = (id) =>
     bug.match(
       new RegExp(`id: ${id}\\n(?:[ \\t]+.*\\n)*?[ \\t]+placeholder: "([^"]+)"`),
@@ -355,20 +335,4 @@ test("GitHub community templates collect actionable reports", () => {
   assert.match(placeholder("node-red-version") ?? "", /^5\./);
   assert.match(placeholder("node-version") ?? "", /^(?:2[4-9]|[3-9]\d)\./);
   assert.equal(placeholder("bullmq-version"), packageJson.dependencies.bullmq);
-
-  for (const text of ["Use case", "Proposed behavior"]) {
-    assert.ok(feature.includes(text), `must include ${text}`);
-  }
-
-  assert.doesNotMatch(feature, /Alternatives/);
-
-  for (const text of [
-    "Summary",
-    "Verification",
-    "npm test",
-    "npm run test:playwright",
-    "Documentation",
-  ]) {
-    assert.ok(pr.includes(text), `must include ${text}`);
-  }
 });

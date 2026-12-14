@@ -71,7 +71,14 @@ test("builds Cluster and MemoryDB descriptors with a BullMQ hash-tag prefix", ()
   assert.deepEqual(descriptor.options.redisOptions.tls, {
     rejectUnauthorized: true,
   });
-  assert.equal(typeof descriptor.options.dnsLookup, "function");
+  // MemoryDB: the cluster-node hostname is kept as the TLS name, so the lookup returns it unchanged.
+  let looked;
+  descriptor.options.dnsLookup("some-host", (err, address) => {
+    looked = { err, address };
+  });
+  assert.deepEqual(looked, { err: null, address: "some-host" });
+  assert.equal(descriptor.options.slotsRefreshTimeout, 2000);
+  assert.equal(descriptor.options.maxRedirections, 16);
 
   const bullmqOptions = buildBullMQOptions(config, descriptor);
   assert.equal(bullmqOptions.prefix, "{bull}");
@@ -124,6 +131,86 @@ test("builds Sentinel descriptors with separate Sentinel auth and TLS", () => {
     rejectUnauthorized: false,
   });
   assert.equal(descriptor.options.maxRetriesPerRequest, null);
+});
+
+// K4: ioredis receives the client certificate and key, and only a producer skips waiting for ready; a live Redis shows only that a connection works.
+test("forwards the client cert and key, and sets skipWaitingForReady for producers only", () => {
+  const config = normalizeQueueConfig(
+    { name: "mtls", address: "redis.example.test", tls: true },
+    { tlsCa: "ca-pem", tlsCert: "cert-pem", tlsKey: "key-pem" },
+  );
+  for (const role of ["producer", "worker", "events"]) {
+    const { ca, cert, key } = buildRedisDescriptor(config, role).options.tls;
+    assert.deepEqual(
+      { ca, cert, key },
+      {
+        ca: "ca-pem",
+        cert: "cert-pem",
+        key: "key-pem",
+      },
+    );
+  }
+
+  const connection = {};
+  assert.equal(
+    buildBullMQOptions(config, connection, undefined, "producer")
+      .skipWaitingForReady,
+    true,
+  );
+  for (const role of ["worker", "events"]) {
+    assert.equal(
+      Object.hasOwn(
+        buildBullMQOptions(config, connection, undefined, role),
+        "skipWaitingForReady",
+      ),
+      false,
+      role,
+    );
+  }
+});
+
+// K4: the Sentinel TLS switch is independent of the data TLS switch; the Docker matrix enables both together.
+test("sets Sentinel TLS independently of data TLS", () => {
+  const sentinelOnly = buildRedisDescriptor(
+    normalizeQueueConfig(
+      {
+        name: "sentinel-only",
+        deployment: "sentinel",
+        sentinels: "sentinel-a.example.test:26379",
+        sentinelMasterName: "mymaster",
+        tls: false,
+        sentinelTls: true,
+        tlsRejectUnauthorized: false,
+        tlsServerName: "db.example.test",
+      },
+      { tlsCa: "ca-pem", tlsCert: "cert-pem", tlsKey: "key-pem" },
+    ),
+    "producer",
+  );
+  assert.equal(Object.hasOwn(sentinelOnly.options, "tls"), false);
+  assert.equal(sentinelOnly.options.enableTLSForSentinelMode, true);
+  assert.deepEqual(sentinelOnly.options.sentinelTLS, {
+    rejectUnauthorized: false,
+    servername: "db.example.test",
+    ca: "ca-pem",
+    cert: "cert-pem",
+    key: "key-pem",
+  });
+
+  const dataOnly = buildRedisDescriptor(
+    normalizeQueueConfig({
+      name: "data-only",
+      deployment: "sentinel",
+      sentinels: "sentinel-a.example.test:26379",
+      sentinelMasterName: "mymaster",
+      tls: true,
+      sentinelTls: false,
+    }),
+    "producer",
+  );
+  assert.equal(typeof dataOnly.options.tls, "object");
+  assert.notEqual(dataOnly.options.enableTLSForSentinelMode, true);
+  assert.equal(Object.hasOwn(dataOnly.options, "sentinelTLS"), false);
 });
 
 // K4: the exact parse of array-valued and multi-host lists; a live topology shows only that it connects.
@@ -216,7 +303,7 @@ test("normalizePostgresConfig: every field default", () => {
   assert.equal(Object.hasOwn(config.postgres, "ssl"), false);
 });
 
-// K1: client certificate and key; the PostgreSQL TLS fixture does not require client certificates (the CA, verify flag and server name are live in integration-postgres-tls.test.js).
+// K1: client certificate, key and server name; the PostgreSQL TLS fixture does not require client certificates, and the live suite (integration-postgres-tls.test.js) covers the CA and verify flag.
 test("normalizePostgresConfig: ssl is built from the shared TLS fields when tls is on, absent when off", () => {
   const withTls = normalizePostgresConfig(
     {

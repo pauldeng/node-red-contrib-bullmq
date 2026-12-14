@@ -446,10 +446,8 @@ function memoryDbEnv() {
   });
 }
 
-async function main() {
-  dockerCommand = resolveDockerCommand();
-
-  const deployments = [
+function buildDeployments() {
+  return [
     {
       name: "single-noauth",
       env: deploymentEnv("single-noauth", {
@@ -552,8 +550,12 @@ async function main() {
       wait: () => waitForPostgres("postgres-tls"),
     },
   ];
+}
 
-  for (const deployment of deployments) {
+async function main() {
+  dockerCommand = resolveDockerCommand();
+
+  for (const deployment of buildDeployments()) {
     await runDeployment(deployment);
   }
 
@@ -567,12 +569,16 @@ async function main() {
   }
 }
 
-(async () => {
-  try {
-    await main();
-  } catch (err) {
-    console.error(err.stack || err.message || err);
-    process.exitCode = 1;
-  }
-  writeResults();
-})();
+if (require.main === module) {
+  (async () => {
+    try {
+      await main();
+    } catch (err) {
+      console.error(err.stack || err.message || err);
+      process.exitCode = 1;
+    }
+    writeResults();
+  })();
+}
+
+module.exports = { buildDeployments };

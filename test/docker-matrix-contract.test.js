@@ -124,19 +124,15 @@ test("Docker deployment fixtures avoid common local Redis host ports", () => {
 test("Docker runner keeps AWS MemoryDB optional and environment-only", () => {
   const runner = read("scripts/run-deployment-tests.js");
 
-  for (const name of [
-    "single-noauth",
-    "single-auth",
-    "single-tls",
-    "cluster-auth",
-    "cluster-tls",
-    "sentinel-auth",
-    "sentinel-tls",
-    "postgres-plain",
-    "postgres-tls",
-  ]) {
-    assert.match(runner, new RegExp(name));
-  }
+  // The deployments the runner iterates are exactly the ones the tier manifest requires.
+  const defined = require("../scripts/run-deployment-tests.js")
+    .buildDeployments()
+    .map((deployment) => deployment.name);
+  assert.deepEqual(
+    defined.sort(),
+    [...require("./required-cases.json").deployments].sort(),
+    "the runner and test/required-cases.json name the same deployments",
+  );
 
   assert.match(runner, /MEMORYDB_ENABLED/);
   assert.match(runner, /BULLMQ_BACKEND/);

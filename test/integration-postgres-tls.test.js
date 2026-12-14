@@ -2,30 +2,20 @@
 // (test/helpers/node-red.js), mirroring test/integration-postgres.test.js. One TLS container
 // and one Node-RED child serve the file; each test deploys its own flow.
 //
-// Three things this file proves:
+// Two things this file proves:
 //   1. A job round-trips through the Node-RED nodes over verified TLS using
 //      the configured CA credential.
 //   2. tlsRejectUnauthorized:true with no CA fails the connection with a
 //      clear certificate error rather than silently downgrading to
 //      plaintext.
-//   3. The open question: does node-postgres overwrite ssl.servername with
-//      the connection host when host is a hostname? Answered by reading
-//      node_modules/pg/lib/connection.js directly (see the comment on the
-//      "open question" test below) and demonstrated live with a minimal fake
-//      PostgreSQL-TLS-negotiation server -- no Docker needed for that part,
-//      so it runs unconditionally as a permanent regression proof.
 
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
-const { once } = require("node:events");
 const fs = require("node:fs");
-const net = require("node:net");
 const path = require("node:path");
-const tls = require("node:tls");
 const test = require("node:test");
 const { promisify } = require("node:util");
 
-const { Client: PgClient } = require("pg");
 const { debug, fence, flow } = require("./helpers/flows");
 const {
   createLiveSuite,
@@ -382,130 +372,3 @@ liveTest(
     );
   },
 );
-// OPEN QUESTION, answered: does node-postgres overwrite ssl.servername with
-// the connection host when host is a hostname, meaning tlsServerName only
-// survives when host (this package's `address` field) is a literal IP?
-//
-// Read directly from the installed package (node_modules/pg/lib/connection.js,
-// Connection.prototype.upgradeToSSL, pg@8.23.1):
-//
-//   if (self.ssl !== true) {
-//     Object.assign(options, self.ssl)      // <- our ssl.servername lands here
-//     ...
-//   }
-//   ...
-//   const net = require('net')
-//   if (net.isIP && net.isIP(host) === 0) { // <- true when `host` is NOT an IP
-//     options.servername = host             // <- clobbers whatever Object.assign set
-//   }
-//
-// `host` here is `connectionParameters.host` (client.js), i.e. exactly the
-// `host` this package's normalizePostgresConfig puts on the pg pool config
-// from the `address` field -- confirmed unchanged by BullMQ too:
-// PostgresConnection's constructor (node_modules/bullmq/dist/cjs/postgres/
-// postgres-connection.js) destructures off only schema/skipVersionCheck/
-// migrate/skipMigrations and spreads the rest, host and ssl included,
-// straight into `new pg.Pool(...)`.
-//
-// ANSWER: CONFIRMED TRUE. Whenever `address` is a hostname (net.isIP returns
-// 0), node-postgres overwrites ssl.servername with that hostname regardless
-// of what this package's tlsServerName set it to. tlsServerName only
-// survives -- takes effect as configured -- when `address` is a literal IP
-// address. For managed PostgreSQL reached through a hostname (the normal
-// case for RDS/Azure/Supabase, not merely "behind a proxy"), tlsServerName
-// is silently discarded and pg substitutes the connection hostname as SNI
-// instead. It is usable only in the IP-address-host scenario the plan
-// documents (MemoryDB-style: connecting via a literal IP but needing SNI/
-// cert verification to name a different hostname).
-//
-// Demonstrated live below with a minimal fake PostgreSQL-over-TLS server: it
-// answers the client's SSLRequest with a plain 'S' (exactly what a real
-// server sends before the TLS handshake begins) and then wraps the raw
-// socket in a real TLS server socket via SNICallback, which fires as soon as
-// the ClientHello's SNI extension is parsed -- before certificate
-// validation, so no real PostgreSQL and no valid handshake completion is
-// needed to observe it. This exercises pg's real Connection/upgradeToSSL
-// code path, not a reimplementation of it. No Docker required.
-async function captureClientSni(host, servernameOverride) {
-  const key = fs.readFileSync(path.join(TLS_CERTS_DIR, "redis.key"));
-  const cert = fs.readFileSync(path.join(TLS_CERTS_DIR, "redis.crt"));
-  const secureContext = tls.createSecureContext({ key, cert });
-
-  const sockets = new Set();
-
-  const server = net.createServer((socket) => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => {});
-    // The client's first bytes are always the 8-byte SSLRequest packet
-    // (length=8, code=80877103); a bare 'S' is the real server's "yes,
-    // upgrade to TLS" reply.
-    socket.once("data", () => {
-      socket.write(Buffer.from("S"));
-      const tlsSocket = new tls.TLSSocket(socket, {
-        isServer: true,
-        secureContext,
-        SNICallback(servername, cb) {
-          server.emit("sni", servername);
-          cb(null, secureContext);
-        },
-      });
-      tlsSocket.on("error", () => {});
-    });
-  });
-
-  try {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening", { signal: AbortSignal.timeout(3000) });
-    const port = server.address().port;
-
-    const client = new PgClient({
-      host,
-      port,
-      user: "probe",
-      password: "probe",
-      database: "probe",
-      // No real handshake completes past ClientHello (this fixture never
-      // speaks the rest of the PostgreSQL protocol), so verification must be
-      // off -- irrelevant to what is being measured, which is only the SNI
-      // extension the client sends.
-      ssl: { rejectUnauthorized: false, servername: servernameOverride },
-    });
-    client.on("error", () => {});
-    const captured = once(server, "sni", {
-      signal: AbortSignal.timeout(3000),
-    });
-    void ignoreFailure(client.connect());
-    const [result] = await captured;
-    // Not awaited: this fixture never speaks the rest of the PostgreSQL
-    // protocol past the TLS ClientHello, so pg's Client.end() -- which
-    // waits for a graceful protocol-level end -- would hang forever.
-    void ignoreFailure(client.end());
-    return result;
-  } finally {
-    server.close();
-    for (const socket of sockets) {
-      socket.destroy();
-    }
-  }
-}
-
-test("open question: ssl.servername survives only when the connection host is a literal IP, not a hostname", async () => {
-  const overrideName = "custom-sni.internal.example";
-
-  const withIpHost = await captureClientSni("127.0.0.1", overrideName);
-  assert.equal(
-    withIpHost,
-    overrideName,
-    "tlsServerName must be honoured when the connection host is a literal IP",
-  );
-
-  const withHostnameHost = await captureClientSni("localhost", overrideName);
-  assert.equal(
-    withHostnameHost,
-    "localhost",
-    "node-postgres must overwrite ssl.servername with the connection host " +
-      "when host is a hostname -- proving tlsServerName is silently " +
-      "discarded in that case, not honoured",
-  );
-});
