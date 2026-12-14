@@ -5,6 +5,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 
 const registerBullMQNodes = require("../bull-queue");
+const { runExitChild } = require("./helpers/exit-child");
 
 // Nothing listens on this port: every connection attempt fails immediately
 // and ioredis keeps retrying, which is exactly the state a Node-RED user is
@@ -115,6 +116,7 @@ function forceCleanup(server) {
   }
 }
 
+// K2: a close raced against ioredis retries on a dead port; a live redeploy shows only that it finished, not the deadline.
 test("bullmq-queue-server close settles promptly when Redis is unreachable", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -145,7 +147,7 @@ test("bullmq-queue-server close settles promptly when Redis is unreachable", asy
         resource.on("connect", countAttempt);
       }
     }
-    await delay(2200);
+    await delay(2200); // allow-timer: proves a negative, that no reconnect fires in a window longer than the 2000 ms retry cap
     assert.equal(
       attemptsAfterClose,
       0,
@@ -156,6 +158,7 @@ test("bullmq-queue-server close settles promptly when Redis is unreachable", asy
   }
 });
 
+// K2: a close raced against ioredis retries on a dead port; a live redeploy shows only that it finished, not the deadline.
 test("bullmq run close settles promptly when Redis is unreachable", async () => {
   let server;
   const RED = createRED({
@@ -189,6 +192,7 @@ test("bullmq run close settles promptly when Redis is unreachable", async () => 
   }
 });
 
+// K2: a close raced against ioredis retries on a dead port; a live redeploy shows only that it finished, not the deadline.
 test("bullmq events close settles promptly when Redis is unreachable", async () => {
   let server;
   const RED = createRED({
@@ -225,6 +229,7 @@ test("bullmq events close settles promptly when Redis is unreachable", async () 
   }
 });
 
+// K2: a close raced against ioredis retries on a dead port; a live redeploy shows only that it finished, not the deadline.
 test("bullmq flow close settles promptly when Redis is unreachable", async () => {
   let server;
   const RED = createRED({
@@ -258,6 +263,7 @@ test("bullmq flow close settles promptly when Redis is unreachable", async () =>
   }
 });
 
+// K2: the config node's internal ownership of connections that never connected; a live store sees only connected sessions.
 test("runtime partial closes release raw Redis connections", async () => {
   let server;
   const RED = createRED({ getNode: () => server });
@@ -314,7 +320,7 @@ test("runtime partial closes release raw Redis connections", async () => {
         attemptsAfterClose += 1;
       });
     }
-    await delay(2200);
+    await delay(2200); // allow-timer: proves a negative, that no reconnect fires in a window longer than the 2000 ms retry cap
     assert.equal(attemptsAfterClose, 0);
   } finally {
     for (const runtimeNode of runtimeNodes) {
@@ -325,19 +331,31 @@ test("runtime partial closes release raw Redis connections", async () => {
   }
 });
 
+// K2: close order cannot be forced live.
 test("config close starts independent resource pairs concurrently", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
   const server = buildServerNode(RED);
   const started = [];
-  const ownerGate = new EventEmitter();
-  const connectionGate = new EventEmitter();
-  const resource = (name, gate) => ({
+  const progress = new EventEmitter();
+  // A gate remembers its release, so a close() that starts after it still passes.
+  const gate = () => Promise.withResolvers();
+  const ownerGate = gate();
+  const connectionGate = gate();
+  const resource = (name, { promise }) => ({
     async close() {
       started.push(name);
-      await once(gate, "release");
+      progress.emit("started");
+      await promise;
     },
   });
+  // Resolves once `count` resources have started closing, the event each close() emits.
+  async function untilStarted(count) {
+    const signal = AbortSignal.timeout(5000);
+    while (started.length < count) {
+      await once(progress, "started", { signal });
+    }
+  }
   server.resources = new Map([
     [resource("owner-a", ownerGate), resource("connection-a", connectionGate)],
     [resource("owner-b", ownerGate), resource("connection-b", connectionGate)],
@@ -345,28 +363,26 @@ test("config close starts independent resource pairs concurrently", async () => 
 
   const closing = invokeClose(server);
   try {
-    await delay(0);
+    await untilStarted(2);
     assert.deepEqual(started.slice().sort(), ["owner-a", "owner-b"]);
-    ownerGate.emit("release");
-    await delay(0);
+    ownerGate.resolve();
+    await untilStarted(4);
     assert.deepEqual(started.slice().sort(), [
       "connection-a",
       "connection-b",
       "owner-a",
       "owner-b",
     ]);
-    connectionGate.emit("release");
+    connectionGate.resolve();
     await closing;
   } finally {
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      ownerGate.emit("release");
-      connectionGate.emit("release");
-      await delay(0);
-    }
+    ownerGate.resolve();
+    connectionGate.resolve();
     await closing;
   }
 });
 
+// K2: a close that exceeds its budget cannot be forced live in a deterministic way.
 test("config close force-disconnects within one shutdown budget", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -408,7 +424,8 @@ test("config close force-disconnects within one shutdown budget", async () => {
   }
 });
 
-test("config close stops BullMQ worker timers after a forced disconnect", async () => {
+// K2: a close() cut off by the budget cannot be forced live in a deterministic way for the timers (PostgreSQL stalled query).
+test("config close force-disconnects both raw clients and stops the timers of a BullMQ owner", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
   const server = buildServerNode(RED);
@@ -431,8 +448,8 @@ test("config close stops BullMQ worker timers after a forced disconnect", async 
         blockingConnection: { _client: fakeClient("blockingConnection") },
       };
     },
-    // A Worker keeps two self-rescheduling timers that only its own close()
-    // clears, and that close() is exactly what hung above.
+    // A Worker keeps two self-rescheduling timers. A close() that the budget cut off (a PostgreSQL
+    // worker with a stalled query) never reaches the step that clears them.
     lockManager: {
       async close() {
         stopped.push("lockManager");
@@ -463,7 +480,7 @@ test("config close stops BullMQ worker timers after a forced disconnect", async 
     assert.deepEqual(
       stopped.sort(),
       ["lockManager", "stalledChecker"],
-      "forceDisconnect must stop the worker timers that the hung close() never reached",
+      "forceDisconnect must stop the worker timers of a close() that the budget cut off",
     );
   } finally {
     neverGate.emit("release");
@@ -471,54 +488,52 @@ test("config close stops BullMQ worker timers after a forced disconnect", async 
   }
 });
 
-test("bullmq run reports a uniform disconnected status when Redis is unreachable", async () => {
-  let server;
-  const statuses = [];
-  // Resolves on the first red status instead of polling for one: the status
-  // callback IS the event, so there is nothing to wait an interval for.
-  const reachedRed = new EventEmitter();
-  const RED = createRED({
-    getNode() {
-      return server;
-    },
-    status(status) {
-      statuses.push(status);
-      if (status.fill === "red") {
-        reachedRed.emit("red");
-      }
-    },
+// K2: a leaked client socket or reconnect timer keeps a process alive, and only a separate process shows that. The child
+// closes a worker, a QueueEvents consumer and a flow producer, then idles with nothing but its own handles. It must exit with
+// code 0 on its own, and the parent waits for the child's close event, not for a fixed time. The wait cap is a hang detector.
+// Coverage: "refused" and "silent" start with Redis unreachable, so BullMQ never arms its stalled-job timer there. The
+// connected-worker case lives in test/integration-standalone.test.js, because it needs Docker. A job in flight at the cut
+// (the A10 b-lock case) is covered only by the manual A10 harness.
+for (const mode of ["refused", "silent"]) {
+  test(`process exits by itself after nodes close against ${mode} Redis`, async () => {
+    const accepted = new EventEmitter();
+    const held = new Set();
+    const listener = net.createServer((socket) => {
+      held.add(socket);
+      socket.on("error", () => {});
+      accepted.emit("accepted");
+    });
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const port = listener.address().port;
+    if (mode === "refused") {
+      listener.close();
+      await once(listener, "close");
+    }
+    await runExitChild(mode, {
+      port,
+      onStdio() {
+        for (const socket of held) {
+          socket.destroy();
+        }
+        if (mode === "silent") {
+          listener.close();
+        }
+      },
+      async until(child, signal) {
+        if (mode === "silent") {
+          // The silent server must hold the cold-start connection before the close starts.
+          await once(accepted, "accepted", {
+            signal,
+          });
+          child.send({ go: true });
+        }
+      },
+    });
   });
-  registerBullMQNodes(RED);
-  server = buildServerNode(RED);
-  const RunNode = RED.registered.get("bullmq run").constructor;
-  const runNode = {};
+}
 
-  try {
-    RunNode.call(runNode, { queue: "queue", completionMode: "immediate" });
-
-    if (!statuses.some((status) => status.fill === "red")) {
-      await once(reachedRed, "red", { signal: AbortSignal.timeout(3000) });
-    }
-
-    const redStatuses = statuses.filter((status) => status.fill === "red");
-    assert.ok(redStatuses.length > 0, "a red status must be reported");
-    for (const status of redStatuses) {
-      assert.deepEqual(status, {
-        fill: "red",
-        shape: "ring",
-        text: "disconnected",
-      });
-    }
-  } finally {
-    try {
-      await settleWithin(invokeClose(runNode), CLOSE_DEADLINE_MS);
-      await settleWithin(invokeClose(server), CLOSE_DEADLINE_MS);
-    } finally {
-      forceCleanup(server);
-    }
-  }
-});
-
+// K2: a slow graceful close is a race window a live store cannot hold open.
 test("config close lets a healthy connection finish a slow graceful close", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -531,7 +546,7 @@ test("config close lets a healthy connection finish a slow graceful close", asyn
   const owner = {
     async close() {
       // Comfortably past CLOSE_GRACE_MS, so the fast cap would cut it off.
-      await delay(1400);
+      await delay(1400); // allow-timer: simulated slow graceful close, the owner's own work, not a wait
       events.push("closed");
     },
     async disconnect() {
@@ -560,6 +575,7 @@ test("config close lets a healthy connection finish a slow graceful close", asyn
   }
 });
 
+// K2: an owner shape (no raw disconnect handle) that a live PostgreSQL pool does not produce on demand.
 test("config close awaits a PostgreSQL owner with no raw force-disconnect handle", async () => {
   const RED = createRED();
   registerBullMQNodes(RED);
@@ -574,7 +590,7 @@ test("config close awaits a PostgreSQL owner with no raw force-disconnect handle
   const owner = {
     async close() {
       // Comfortably past CLOSE_GRACE_MS, so the fast cap would cut it off.
-      await delay(1400);
+      await delay(1400); // allow-timer: simulated slow graceful close, the owner's own work, not a wait
       events.push("closed");
     },
     getBackend() {
@@ -598,6 +614,7 @@ test("config close awaits a PostgreSQL owner with no raw force-disconnect handle
   }
 });
 
+// K2: a blackholed TCP connect is a fault Docker cannot inject.
 test("ten PostgreSQL redeploys leave no pending blackhole connections", async () => {
   const sockets = new Set();
   const blackhole = net.createServer((socket) => {

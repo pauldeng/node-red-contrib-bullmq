@@ -2,7 +2,10 @@
 "use strict";
 
 const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const ROOT = path.resolve(__dirname, "..");
 const AUTH_USERNAME = "node_red";
@@ -34,10 +37,16 @@ const POSTGRES_DATABASE = "bullmq";
 
 let dockerCommand = ["docker"];
 
-function sleepMs(ms) {
-  const buffer = new SharedArrayBuffer(4);
-  const view = new Int32Array(buffer);
-  Atomics.wait(view, 0, 0, ms);
+// Per-deployment results, for scripts/run-tier.js: when BULLMQ_DEPLOYMENT_RESULTS names a
+// file, it receives { name: "pass" } for each deployment that passed, even if a later one fails.
+const passed = {};
+function writeResults() {
+  if (process.env.BULLMQ_DEPLOYMENT_RESULTS) {
+    fs.writeFileSync(
+      process.env.BULLMQ_DEPLOYMENT_RESULTS,
+      JSON.stringify(passed),
+    );
+  }
 }
 
 function run(command, args, options = {}) {
@@ -103,7 +112,10 @@ function redisAuthArgs() {
   return ["--user", AUTH_USERNAME, "-a", AUTH_PASSWORD, "--no-auth-warning"];
 }
 
-function waitUntil(label, check, timeoutMs) {
+// Polls a server-side readiness check (cluster convergence, sentinel master discovery and the
+// PostgreSQL entrypoint restart announce themselves through no event a script can subscribe to)
+// until it passes or `timeoutMs` ends.
+async function waitUntil(label, check, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let lastOutput = "";
 
@@ -113,14 +125,14 @@ function waitUntil(label, check, timeoutMs) {
     if (result.status === 0 && result.ready) {
       return;
     }
-    sleepMs(500);
+    await delay(200); // allow-timer: poll a server-side readiness check every 200 ms (the upper end of the 25–200 ms range), with the deadline above
   }
 
   throw new Error(`Timed out waiting for ${label}: ${lastOutput}`);
 }
 
-function waitForSingleNoAuth() {
-  waitUntil(
+async function waitForSingleNoAuth() {
+  await waitUntil(
     "single-noauth Redis",
     () => {
       const result = dockerCapture(
@@ -139,8 +151,8 @@ function waitForSingleNoAuth() {
   );
 }
 
-function waitForSingleAuth() {
-  waitUntil(
+async function waitForSingleAuth() {
+  await waitUntil(
     "single-auth Redis",
     () => {
       const result = dockerCapture(
@@ -160,8 +172,8 @@ function waitForSingleAuth() {
   );
 }
 
-function waitForSingleTls() {
-  waitUntil(
+async function waitForSingleTls() {
+  await waitUntil(
     "single-tls Redis",
     () => {
       const result = dockerCapture(
@@ -184,8 +196,8 @@ function waitForSingleTls() {
   );
 }
 
-function waitForClusterAuth() {
-  waitUntil(
+async function waitForClusterAuth() {
+  await waitUntil(
     "cluster-auth Redis Cluster",
     () => {
       const result = dockerCapture(
@@ -208,8 +220,8 @@ function waitForClusterAuth() {
   );
 }
 
-function waitForClusterTls() {
-  waitUntil(
+async function waitForClusterTls() {
+  await waitUntil(
     "cluster-tls Redis Cluster",
     () => {
       const result = dockerCapture(
@@ -233,8 +245,8 @@ function waitForClusterTls() {
   );
 }
 
-function waitForSentinelAuth() {
-  waitUntil(
+async function waitForSentinelAuth() {
+  await waitUntil(
     "sentinel-auth Redis Sentinel",
     () => {
       const result = dockerCapture(
@@ -259,8 +271,8 @@ function waitForSentinelAuth() {
   );
 }
 
-function waitForSentinelTls() {
-  waitUntil(
+async function waitForSentinelTls() {
+  await waitUntil(
     "sentinel-tls Redis Sentinel",
     () => {
       const result = dockerCapture(
@@ -287,13 +299,49 @@ function waitForSentinelTls() {
   );
 }
 
+// The case that checks every package socket for RESP3 (test/integration-deployment.test.js).
+const RESP3_CASE = "redis deployment: every package socket negotiates RESP3";
+
 function runExternalIntegration(env) {
-  run(process.execPath, ["--test", "test/integration-deployment.test.js"], {
-    env: {
-      BULLMQ_EXTERNAL_BACKEND: "1",
-      ...env,
-    },
-  });
+  const tapFile = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), "bullmq-deployment-")),
+    "result.tap",
+  );
+  try {
+    run(
+      process.execPath,
+      [
+        "--test",
+        "--test-reporter=spec",
+        "--test-reporter-destination=stdout",
+        "--test-reporter=tap",
+        `--test-reporter-destination=${tapFile}`,
+        "test/integration-deployment.test.js",
+      ],
+      { env: { BULLMQ_EXTERNAL_BACKEND: "1", ...env } },
+    );
+    // Every Redis deployment must pass the protocol case. A missing case or a skip fails the
+    // deployment. AWS MemoryDB is the one exception: when it has no CLIENT LIST, the case skips
+    // itself with exactly that reason, and only that skip is accepted.
+    if (env.BULLMQ_BACKEND === "redis") {
+      const tap = fs.readFileSync(tapFile, "utf8");
+      const line = new RegExp(`^\\s*ok \\d+ - ${RESP3_CASE}(.*)$`, "m").exec(
+        tap,
+      );
+      const passed = line && line[1].trim() === "";
+      const unsupported =
+        env.BULLMQ_DEPLOYMENT_NAME === "memorydb" &&
+        line &&
+        /^# SKIP CLIENT LIST is unsupported\b/.test(line[1].trim());
+      if (!passed && !unsupported) {
+        throw new Error(
+          `${env.BULLMQ_DEPLOYMENT_NAME}: the case "${RESP3_CASE}" did not pass`,
+        );
+      }
+    }
+  } finally {
+    fs.rmSync(path.dirname(tapFile), { recursive: true, force: true });
+  }
 }
 
 function deploymentEnv(name, overrides = {}) {
@@ -308,7 +356,7 @@ function deploymentEnv(name, overrides = {}) {
   };
 }
 
-function runDeployment(deployment) {
+async function runDeployment(deployment) {
   console.log(`\n==> ${deployment.name}: starting Docker deployment`);
   docker(composeArgs(deployment.name, ["down", "-v", "--remove-orphans"]), {
     allowFailure: true,
@@ -322,9 +370,10 @@ function runDeployment(deployment) {
         ...(deployment.build ? ["--build"] : []),
       ]),
     );
-    deployment.wait();
+    await deployment.wait();
     console.log(`==> ${deployment.name}: running Node-RED BullMQ tests`);
     runExternalIntegration(deployment.env);
+    passed[deployment.name] = "pass";
   } finally {
     console.log(`==> ${deployment.name}: tearing down Docker deployment`);
     docker(composeArgs(deployment.name, ["down", "-v", "--remove-orphans"]), {
@@ -340,9 +389,9 @@ function runDeployment(deployment) {
 // the unix socket (which is up during initdb) and requiring two consecutive
 // successes straddles the restart. Same rule as
 // test/helpers/stores.js's waitForPostgresReady, for the same reason.
-function waitForPostgres(name) {
+async function waitForPostgres(name) {
   let consecutive = 0;
-  waitUntil(
+  await waitUntil(
     `${name} PostgreSQL`,
     () => {
       const result = dockerCapture(
@@ -397,10 +446,8 @@ function memoryDbEnv() {
   });
 }
 
-function main() {
-  dockerCommand = resolveDockerCommand();
-
-  const deployments = [
+function buildDeployments() {
+  return [
     {
       name: "single-noauth",
       env: deploymentEnv("single-noauth", {
@@ -503,23 +550,35 @@ function main() {
       wait: () => waitForPostgres("postgres-tls"),
     },
   ];
+}
 
-  for (const deployment of deployments) {
-    runDeployment(deployment);
+async function main() {
+  dockerCommand = resolveDockerCommand();
+
+  for (const deployment of buildDeployments()) {
+    await runDeployment(deployment);
   }
 
   const memorydb = memoryDbEnv();
   if (memorydb) {
     console.log("\n==> memorydb: running AWS MemoryDB tests");
     runExternalIntegration(memorydb);
+    passed.memorydb = "pass";
   } else {
     console.log("\n==> memorydb: skipped because MEMORYDB_ENABLED is not 1");
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(err.stack || err.message || err);
-  process.exit(1);
+if (require.main === module) {
+  (async () => {
+    try {
+      await main();
+    } catch (err) {
+      console.error(err.stack || err.message || err);
+      process.exitCode = 1;
+    }
+    writeResults();
+  })();
 }
+
+module.exports = { buildDeployments };

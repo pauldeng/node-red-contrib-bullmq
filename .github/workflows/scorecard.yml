@@ -2,8 +2,6 @@ name: Scorecard
 
 on:
   branch_protection_rule:
-  schedule:
-    - cron: "20 4 * * 1" # weekly, Monday 04:20 UTC
   push:
     branches:
       - master
@@ -28,7 +26,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Scorecard analysis
-        uses: ossf/scorecard-action@v2.4.3
+        uses: ossf/scorecard-action@v2.6.0
         with:
           results_file: results.sarif
           results_format: sarif

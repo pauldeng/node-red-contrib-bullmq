@@ -1,14 +1,36 @@
+// Deployment-matrix flow test on the real Node-RED harness (test/helpers/node-red.js): a child
+// process, one per deployment, observed through the admin API and /comms. Run by
+// scripts/run-deployment-tests.js against each Docker topology (and MemoryDB), which sets the
+// BULLMQ_* variables the config node below is built from.
+//
+// Telemetry: the child preloads test/helpers/otel-recorder.js, which registers recording tracer
+// and meter providers and reports every span and metric point as an "otel:" stdout line; this
+// test waits on those log records. Credentials travel only in the POST /flows body.
 const assert = require("node:assert/strict");
-const { EventEmitter, on, once } = require("node:events");
-const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { setTimeout: sleep } = require("node:timers/promises");
 const test = require("node:test");
 
-const { metrics, trace } = require("@opentelemetry/api");
-const helper = require("node-red-node-test-helper");
-const bullNodes = require("../bull-queue");
+const { debug, flow } = require("./helpers/flows");
+const {
+  collect,
+  otel,
+  proveEventsLive,
+  request,
+  scope,
+  through,
+} = require("./helpers/live");
+const { startNodeRed } = require("./helpers/node-red");
+const {
+  BOUNDED_RETRY,
+  CLIENT_LIST_UNSUPPORTED,
+  connectedPostgresObserver,
+  readyRedisObserver,
+} = require("./helpers/stores");
+const {
+  buildRedisDescriptor,
+  createRedisConnection,
+  normalizeQueueConfig,
+} = require("../lib/connections");
 
 const enabled = process.env.BULLMQ_EXTERNAL_BACKEND === "1";
 
@@ -68,231 +90,188 @@ function externalQueueNode(name, id = "queue") {
   };
 }
 
-function externalCredentials(...ids) {
-  const credentials = {
+function externalCredentials() {
+  return {
     password: process.env.BULLMQ_PASSWORD || "",
     sentinelPassword: process.env.BULLMQ_SENTINEL_PASSWORD || "",
   };
-  return {
-    ...Object.fromEntries(ids.map((id) => [id, credentials])),
-  };
 }
 
-async function waitForInput(node, timeoutMs = 10000) {
-  const [msg] = await once(node, "input", {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return msg;
-}
-
-// events.on() is the multi-message counterpart to the once() above: it buffers
-// while the loop body runs, and breaking out of the loop removes the listener,
-// so nothing is dropped and nothing is left attached. The listener is
-// registered synchronously by the on() call, before the first await, which is
-// what lets a caller start waiting and only then trigger the work.
-async function waitForInputMessages(node, count, timeoutMs = 10000) {
-  const messages = [];
-  try {
-    for await (const [msg] of on(node, "input", {
-      signal: AbortSignal.timeout(timeoutMs),
-    })) {
-      messages.push(msg);
-      if (messages.length === count) {
-        return messages;
-      }
-    }
-  } catch (err) {
-    // Keep the diagnostic the timeout deserves; a bare AbortError says nothing
-    // about how many of the expected messages did arrive.
-    if (err.name === "AbortError" || err.name === "TimeoutError") {
-      throw new Error(
-        `Timed out waiting for ${count} input messages (received ${messages.length})`,
-      );
-    }
-    throw err;
+// An observer (test/helpers/stores.js) connected to the deployment under test with the same
+// settings the config node uses, to see from the server's side that an events read is live.
+// The connection is built by the package's own normalization. For Redis, its descriptor gives
+// hostname lookup, TLS, Sentinel discovery through BULLMQ_SENTINELS and the cluster's default
+// "{bull}" prefix, with retries bounded so a stopped store cannot keep it reconnecting.
+async function externalEventsObserver() {
+  const config = normalizeQueueConfig(
+    externalQueueNode("observer"),
+    externalCredentials(),
+  );
+  if (config.backend === "postgres") {
+    // The config node's own connection settings (TLS server name, connect timeout), minus the
+    // BullMQ-only fields that pg.Client does not take.
+    const { Client } = require("pg");
+    const { schema, max, migrate, ...connection } = config.postgres;
+    return connectedPostgresObserver(new Client(connection));
   }
-  return messages;
-}
-
-async function startHelper() {
-  const userDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-bullmq-deploy-"));
-  helper.init(require.resolve("node-red"), {
-    userDir,
-    flowFile: "flows.json",
-    credentialSecret: false,
-    logging: { console: { level: "fatal" } },
-  });
-  await helper.startServer();
-  return userDir;
-}
-
-async function stopHelper(userDir) {
-  await helper.unload();
-  await helper.stopServer();
-  fs.rmSync(userDir, { recursive: true, force: true });
-}
-
-function installTelemetryRecorder() {
-  const spans = [];
-  const metricRecords = [];
-  // The recorder is the only place a metric arrives, so make it the event
-  // source too: waitForMetric() below resolves off this emitter instead of
-  // polling metricRecords on an interval.
-  const recorded = new EventEmitter();
-  function record(name, value) {
-    metricRecords.push([name, value]);
-    recorded.emit(name);
+  const { kind, startupNodes, options } = buildRedisDescriptor(
+    config,
+    "producer",
+  );
+  if (kind === "cluster") {
+    options.clusterRetryStrategy = BOUNDED_RETRY;
+    options.redisOptions.retryStrategy = BOUNDED_RETRY;
+  } else {
+    options.retryStrategy = BOUNDED_RETRY;
+    options.sentinelRetryStrategy = BOUNDED_RETRY;
   }
-  trace.setGlobalTracerProvider({
-    getTracer() {
-      return {
-        startSpan(name) {
-          spans.push(name);
-          return {
-            setAttribute() {},
-            setAttributes() {},
-            addEvent() {},
-            recordException() {},
-            end() {},
-          };
-        },
-      };
-    },
-  });
-  metrics.setGlobalMeterProvider({
-    getMeter() {
-      return {
-        createCounter(name) {
-          return { add: (value) => record(name, value) };
-        },
-        createHistogram(name) {
-          return { record: (value) => record(name, value) };
-        },
-        createGauge(name) {
-          return { record: (value) => record(name, value) };
-        },
-      };
-    },
-  });
-  async function waitForMetric(name, timeoutMs = 5000) {
-    if (metricRecords.some(([recordedName]) => recordedName === name)) {
-      return;
-    }
-    await once(recorded, name, { signal: AbortSignal.timeout(timeoutMs) });
-  }
-
-  return { spans, metricRecords, waitForMetric };
+  return readyRedisObserver(
+    createRedisConnection({ kind, startupNodes, options }, require("ioredis")),
+    { prefix: config.prefix, blocked: 3 },
+  );
 }
 
 test(
   "external backend deployment verifies scheduling, cancellation, and telemetry",
-  { skip: !enabled },
+  { skip: !enabled, timeout: 120000 },
   async () => {
-    const telemetry = installTelemetryRecorder();
     const name = queueName();
-    const userDir = await startHelper();
-
+    const $ = scope("dep");
+    const nr = await startNodeRed({
+      nodeArgs: [
+        "--require",
+        path.join(__dirname, "helpers", "otel-recorder.js"),
+      ],
+    });
     try {
-      const flow = [
-        { id: "tab", type: "tab", label: "deployment" },
-        { ...externalQueueNode(name), telemetry: true, telemetryMetrics: true },
-        externalQueueNode(`${name}-cancel`, "cancel-queue"),
-        {
-          id: "cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          name: "cmd",
-          queue: "queue",
-          x: 360,
-          y: 120,
-          wires: [["cmd-out"]],
-        },
-        { id: "cmd-out", type: "helper", z: "tab", x: 560, y: 120, wires: [] },
-        {
-          id: "run",
-          type: "bullmq run",
-          z: "tab",
-          name: "run",
-          queue: "queue",
-          completionMode: "immediate",
-          ackTimeout: 300000,
-          concurrency: 1,
-          x: 360,
-          y: 220,
-          wires: [["run-out"]],
-        },
-        { id: "run-out", type: "helper", z: "tab", x: 560, y: 220, wires: [] },
-        {
-          id: "cancel-cmd",
-          type: "bullmq cmd",
-          z: "tab",
-          queue: "cancel-queue",
-          wires: [[]],
-        },
-        {
-          id: "cancel-run",
-          type: "bullmq run",
-          z: "tab",
-          queue: "cancel-queue",
-          completionMode: "manual",
-          ackTimeout: 300000,
-          concurrency: 2,
-          wires: [["active-out"]],
-        },
-        { id: "active-out", type: "helper", z: "tab", wires: [] },
-        {
-          id: "cancel-one",
-          type: "bullmq job",
-          z: "tab",
-          action: "cancelJob",
-          wires: [["cancel-one-out"]],
-        },
-        { id: "cancel-one-out", type: "helper", z: "tab", wires: [] },
-        {
-          id: "cancel-all",
-          type: "bullmq job",
-          z: "tab",
-          action: "cancelAllJobs",
-          wires: [["cancel-all-out"]],
-        },
-        { id: "cancel-all-out", type: "helper", z: "tab", wires: [] },
-      ];
-
-      await helper.load(
-        bullNodes,
-        flow,
-        externalCredentials("queue", "cancel-queue"),
+      await nr.deploy(
+        flow(
+          {
+            ...externalQueueNode(name, $("queue")),
+            telemetry: true,
+            telemetryMetrics: true,
+            credentials: externalCredentials(),
+          },
+          {
+            ...externalQueueNode(`${name}-cancel`, $("cancel-queue")),
+            credentials: externalCredentials(),
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("run"),
+            type: "bullmq run",
+            queue: $("queue"),
+            completionMode: "immediate",
+            ackTimeout: 300000,
+            concurrency: 1,
+            wires: [[$("run-out")]],
+          },
+          debug($("run-out")),
+          through($, "cancel-cmd", {
+            type: "bullmq cmd",
+            queue: $("cancel-queue"),
+          }),
+          // Every active job is shown, and only the retry job is cancelled by the flow itself:
+          // the switch hands "cancel every attempt" (each of its two attempts) to cancelJob.
+          {
+            id: $("cancel-run"),
+            type: "bullmq run",
+            queue: $("cancel-queue"),
+            completionMode: "manual",
+            ackTimeout: 300000,
+            concurrency: 2,
+            wires: [[$("active-out"), $("cancel-switch")]],
+          },
+          debug($("active-out")),
+          {
+            id: $("cancel-switch"),
+            type: "switch",
+            property: "payload",
+            propertyType: "msg",
+            rules: [{ t: "eq", v: "cancel every attempt", vt: "str" }],
+            checkall: "true",
+            outputs: 1,
+            wires: [[$("cancel-one")]],
+          },
+          {
+            id: $("cancel-one"),
+            type: "bullmq job",
+            action: "cancelJob",
+            wires: [[$("cancel-one-out")]],
+          },
+          debug($("cancel-one-out")),
+          through($, "cancel-all", {
+            type: "bullmq job",
+            action: "cancelAllJobs",
+          }),
+          // Reports the final failures of the cancel queue.
+          {
+            id: $("events"),
+            type: "bullmq events",
+            queue: $("cancel-queue"),
+            events: "delayed,failed",
+            wires: [[$("events-out")]],
+          },
+          debug($("events-out")),
+        ),
       );
-      const cmd = helper.getNode("cmd");
-      const cmdOut = helper.getNode("cmd-out");
-      const runOut = helper.getNode("run-out");
-
-      const addOutput = waitForInput(cmdOut);
-      const runOutput = waitForInput(runOut);
-      cmd.receive({
-        cmd: "add",
-        payload: "docker deployment payload",
-        jobopts: { removeOnComplete: true },
+      // The final failed events asserted below are lost if they are written before the
+      // events node's stream read is live. Prove that first, with a delayed probe job that
+      // the cancel worker never picks up.
+      await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: await externalEventsObserver(),
+        queue: `${name}-cancel`,
+        cmd: "cancel-cmd",
       });
 
-      assert.equal((await addOutput).payload.name, "default");
-      assert.equal((await runOutput).payload, "docker deployment payload");
-      await telemetry.waitForMetric("bullmq.jobs.completed");
-      assert.ok(telemetry.spans.some((name) => name.startsWith("add ")));
-      assert.ok(telemetry.spans.some((name) => name.startsWith("process ")));
-      assert.ok(
-        telemetry.metricRecords.some(
-          ([name]) => name === "bullmq.jobs.completed",
+      // Everything below is armed before the add, after one cursor: only records the add
+      // causes count. Spans and metric points are scoped to the tested queue.
+      const beforeAdd = nr.mark();
+      const ran = nr.waitFor("debug", (d) => d.id === $("run-out"), {
+        ms: 10000,
+        after: beforeAdd,
+      });
+      const forQueue = (r) => r.attributes?.["bullmq.queue.name"] === name;
+      const telemetry = [
+        otel(
+          nr,
+          (r) =>
+            r.kind === "metric" &&
+            r.name === "bullmq.jobs.completed" &&
+            forQueue(r),
+          beforeAdd,
         ),
-      );
-      assert.ok(
-        telemetry.metricRecords.some(
-          ([name]) => name === "bullmq.job.duration",
+        otel(
+          nr,
+          (r) => r.kind === "span" && r.name.startsWith(`add ${name}.`),
+          beforeAdd,
         ),
-      );
+        otel(
+          nr,
+          (r) => r.kind === "span" && r.name === `process ${name}`,
+          beforeAdd,
+        ),
+        otel(
+          nr,
+          (r) =>
+            r.kind === "metric" &&
+            r.name === "bullmq.job.duration" &&
+            forQueue(r),
+          beforeAdd,
+        ),
+      ];
+      const [[output], added] = await Promise.all([
+        Promise.all([ran, ...telemetry]),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "docker deployment payload",
+          jobopts: { removeOnComplete: true },
+        }),
+      ]);
+      assert.equal(added.payload.name, "default");
+      assert.equal(output.data.msg.payload, "docker deployment payload");
 
-      const scheduleOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const scheduled = await request(nr, $, "cmd", {
         cmd: "upsertJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
         repeat: { pattern: "30 9,19,29,39,49,59 * * * *", tz: "UTC" },
@@ -302,14 +281,13 @@ test(
           opts: { removeOnComplete: true },
         },
       });
-      assert.equal((await scheduleOutput).payload.name, "default");
+      assert.equal(scheduled.payload.name, "default");
 
-      const getOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const fetched = await request(nr, $, "cmd", {
         cmd: "getJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
       });
-      const scheduler = (await getOutput).payload;
+      const scheduler = fetched.payload;
       assert.equal(scheduler.key, "gateway-FCC23DFFFE0AA2A8");
       if (scheduler.next) {
         const next = new Date(scheduler.next);
@@ -317,61 +295,479 @@ test(
         assert.ok([9, 19, 29, 39, 49, 59].includes(next.getMinutes()));
       }
 
-      const removeOutput = waitForInput(cmdOut);
-      cmd.receive({
+      const removed = await request(nr, $, "cmd", {
         cmd: "removeJobScheduler",
         schedulerId: "gateway-FCC23DFFFE0AA2A8",
       });
-      assert.equal((await removeOutput).payload, true);
+      assert.equal(removed.payload, true);
 
-      const cancelCmd = helper.getNode("cancel-cmd");
-      const activeOut = helper.getNode("active-out");
-      const cancelOne = helper.getNode("cancel-one");
-      const retryCancellations = waitForInputMessages(
-        helper.getNode("cancel-one-out"),
-        2,
+      // An `every` scheduler delivers a job on this topology: armed before the upsert, with
+      // its own cursor. The template data reaches the worker and the job carries the id.
+      const beforeEvery = nr.mark();
+      const [everyRun, everyScheduled] = await Promise.all([
+        // Only this scheduler's job: a late delivery of the cron scheduler above is not it.
+        nr.waitFor(
+          "debug",
+          (d) =>
+            d.id === $("run-out") &&
+            d.msg.job?.id.startsWith("repeat:deployment-every:"),
+          { ms: 20000, after: beforeEvery },
+        ),
+        request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId: "deployment-every",
+          repeat: { every: 500, limit: 1 },
+          template: {
+            name: "tick",
+            data: { payload: "every delivery" },
+            opts: { removeOnComplete: true },
+          },
+        }),
+      ]);
+      assert.equal(everyScheduled.payload.name, "tick");
+      assert.equal(everyRun.data.msg.payload, "every delivery");
+      assert.equal(everyRun.data.msg.job.name, "tick");
+      assert.ok(
+        everyRun.data.msg.job.id.startsWith("repeat:deployment-every:"),
       );
-      const cancelEachAttempt = (msg) => cancelOne.receive(msg);
-      activeOut.on("input", cancelEachAttempt);
-      cancelCmd.receive({
-        cmd: "add",
-        payload: "cancel every attempt",
-        jobopts: { attempts: 2, removeOnFail: false },
+      const everyRemoved = await request(nr, $, "cmd", {
+        cmd: "removeJobScheduler",
+        schedulerId: "deployment-every",
       });
+      assert.equal(everyRemoved.payload, true);
+
+      // cancelJob aborts each live retry attempt: the flow cancels both attempts of the job.
+      // The events node reports each final failure; a wait is armed before the command that
+      // causes it, with a cursor, and matches the job's explicit id.
+      const failedJob = (jobId, after) =>
+        nr.waitFor(
+          "debug",
+          (d) =>
+            d.id === $("events-out") &&
+            d.msg.topic === "failed" &&
+            d.msg.payload.jobId === jobId,
+          { ms: 20000, after },
+        );
+      const beforeRetry = nr.mark();
+      const [retryCancellations] = await Promise.all([
+        collect(nr, $("cancel-one-out"), 2, {
+          ms: 20000,
+          after: beforeRetry,
+        }),
+        failedJob("retry-job", beforeRetry),
+        request(nr, $, "cancel-cmd", {
+          cmd: "add",
+          payload: "cancel every attempt",
+          jobopts: { jobId: "retry-job", attempts: 2, removeOnFail: false },
+        }),
+      ]);
       assert.deepEqual(
-        (await retryCancellations).map((msg) => msg.payload),
+        retryCancellations.map((rec) => rec.data.msg.payload),
         [true, true],
       );
-      activeOut.removeListener("input", cancelEachAttempt);
 
-      const activeBatch = waitForInputMessages(activeOut, 2);
-      const cancelAllOutput = waitForInput(helper.getNode("cancel-all-out"));
-      cancelCmd.receive({
-        cmd: "addBulk",
-        payload: [
-          { name: "first", data: { payload: "first" } },
-          { name: "second", data: { payload: "second" } },
-        ],
-      });
-      const [firstActive] = await activeBatch;
-      helper.getNode("cancel-all").receive(firstActive);
-      assert.equal((await cancelAllOutput).payload, true);
-
-      // No local event source for this one: the flow under test has no bullmq
-      // events node, and adding one to observe the count would change what is
-      // being tested. Poll the datastore's own state instead -- a bounded
-      // retry on a real condition, not a fixed sleep.
-      const cancelQueue = helper.getNode("cancel-queue").getQueue();
-      const failedDeadline = Date.now() + 10000;
-      while (
-        (await cancelQueue.getFailedCount()) !== 3 &&
-        Date.now() < failedDeadline
-      ) {
-        await sleep(25);
+      // cancelAllJobs aborts every active job of the worker.
+      const beforeBatch = nr.mark();
+      const cancelAllOutput = nr.waitFor(
+        "debug",
+        (d) => d.id === $("cancel-all-out"),
+        { ms: 20000, after: beforeBatch },
+      );
+      // The batch is added and both jobs go active, then cancelAllJobs is sent with its own
+      // cursor, armed first: both batch jobs must then fail.
+      async function addBatchThenCancelAll() {
+        const [[firstActive]] = await Promise.all([
+          collect(nr, $("active-out"), 2, { ms: 20000, after: beforeBatch }),
+          request(nr, $, "cancel-cmd", {
+            cmd: "addBulk",
+            payload: [
+              {
+                name: "first",
+                data: { payload: "first" },
+                opts: { jobId: "batch-1" },
+              },
+              {
+                name: "second",
+                data: { payload: "second" },
+                opts: { jobId: "batch-2" },
+              },
+            ],
+          }),
+        ]);
+        const beforeCancelAll = nr.mark();
+        await Promise.all([
+          failedJob("batch-1", beforeCancelAll),
+          failedJob("batch-2", beforeCancelAll),
+          nr.send($("cancel-all-in"), firstActive.data.msg),
+        ]);
       }
-      assert.equal(await cancelQueue.getFailedCount(), 3);
+      const [cancelAll] = await Promise.all([
+        cancelAllOutput,
+        addBatchThenCancelAll(),
+      ]);
+      assert.equal(cancelAll.data.msg.payload, true);
+
+      // Three jobs ended failed: the retry job once, after its last attempt, and both batch
+      // jobs.
+      const counts = await request(nr, $, "cancel-cmd", {
+        cmd: "getJobCounts",
+        types: ["failed"],
+      });
+      assert.equal(counts.payload.failed, 3);
     } finally {
-      await stopHelper(userDir);
+      await nr.stop();
+    }
+  },
+);
+
+// ioredis 6 negotiates RESP3 by default and the package never sets `protocol`. CLIENT LIST shows
+// what each package-owned socket negotiated, on every Redis topology: the producer, the worker
+// and its blocking duplicate, the events client and its blocking reader, and the FlowProducer.
+// One deployed flow, built up in four stages on four queues so each stage's sockets are the
+// sockets of the nodes added in it. A separate admin connection (named below) lists the sockets
+// of every data node; it, replica links and Sentinel monitoring links are not package sockets.
+const ADMIN_NAME = "resp-admin";
+// ioredis opens a short-lived Cluster slot-refresh connection with protocol 2 on purpose
+// (cluster/index.js getInfoFromNode) and names it so. It is the only socket left out. Every
+// other new socket, including a client whose last command is `cluster|info`, must be RESP3.
+const CLUSTER_REFRESHER = "ioredis-cluster(refresher)";
+
+async function packageSockets(client) {
+  const rows = [];
+  for (const dataNode of client.nodes ? client.nodes("all") : [client]) {
+    for (const line of (await dataNode.client("LIST")).split("\n")) {
+      if (line) {
+        const field = (key) =>
+          line.match(new RegExp(`(?:^| )${key}=(\\S*)`))?.[1];
+        rows.push({
+          key: `${dataNode.options.host}:${dataNode.options.port}:${field("id")}`,
+          name: field("name"),
+          cmd: field("cmd"),
+          flags: field("flags"),
+          resp: field("resp"),
+        });
+      }
+    }
+  }
+  return rows.filter(
+    (row) =>
+      !row.name.startsWith(ADMIN_NAME) &&
+      !row.name.startsWith("sentinel-") &&
+      !/[SM]/.test(row.flags),
+  );
+}
+
+test(
+  "redis deployment: every package socket negotiates RESP3",
+  {
+    skip:
+      !enabled || (process.env.BULLMQ_BACKEND || "redis") !== "redis"
+        ? "needs a Redis deployment"
+        : false,
+    timeout: 180000,
+  },
+  async (t) => {
+    const base = `resp3-${process.env.BULLMQ_DEPLOYMENT_NAME || "external"}-${process.pid}`;
+    const $ = scope("resp");
+    const config = normalizeQueueConfig(
+      externalQueueNode(base),
+      externalCredentials(),
+    );
+    const { kind, startupNodes, options } = buildRedisDescriptor(
+      config,
+      "producer",
+    );
+    const adminOptions = kind === "cluster" ? options.redisOptions : options;
+    adminOptions.connectionName = ADMIN_NAME;
+    if (kind === "cluster") {
+      options.clusterRetryStrategy = BOUNDED_RETRY;
+    }
+    adminOptions.retryStrategy = BOUNDED_RETRY;
+    const admin = createRedisConnection(
+      { kind, startupNodes, options },
+      require("ioredis"),
+    );
+    const observer = await readyRedisObserver(admin, {
+      prefix: config.prefix,
+      blocked: 2,
+    });
+    let nr;
+    const queueNode = (name) => ({
+      ...externalQueueNode(name, $("queue")),
+      credentials: externalCredentials(),
+    });
+    const cmd = through($, "cmd", { type: "bullmq cmd", queue: $("queue") });
+    const run = [
+      {
+        id: $("run"),
+        type: "bullmq run",
+        queue: $("queue"),
+        completionMode: "immediate",
+        concurrency: 1,
+        wires: [[$("run-out")]],
+      },
+      debug($("run-out")),
+    ];
+    const events = [
+      {
+        id: $("events"),
+        type: "bullmq events",
+        queue: $("queue"),
+        events: "completed,delayed",
+        wires: [[$("events-out")]],
+      },
+      debug($("events-out")),
+    ];
+    const flowNode = through($, "flow", {
+      type: "bullmq flow",
+      queue: $("queue"),
+    });
+    // Each stage deploys a new flow on a new queue, so the sockets that are new since just
+    // before the deploy (by node and CLIENT LIST id) are that stage's own. ioredis's named
+    // Cluster slot refresher is left out (see CLUSTER_REFRESHER). Every other new socket must be
+    // RESP3, and each role must have its socket.
+    const roleSockets = {
+      producer: (row) => /^eval(sha)?$/.test(row.cmd),
+      "worker blocking": (row) => /^(bzpopmin|blmove)$/.test(row.cmd),
+      "events reader": (row) => row.cmd === "xread",
+      flow: (row) => row.cmd === "exec",
+    };
+    let before = new Set();
+    // CLIENT LIST may be unsupported (AWS MemoryDB): the functional steps still run.
+    let listSupported = true;
+    const markBefore = async () => {
+      try {
+        const rows = await packageSockets(admin);
+        before = new Set(rows.map((row) => row.key));
+        // CLIENT LIST has the resp field from Redis 7.0. MemoryDB on Redis OSS 6.2 lists
+        // clients without it, so the protocol check is not possible there.
+        if (
+          process.env.BULLMQ_DEPLOYMENT_NAME === "memorydb" &&
+          rows.some((row) => row.resp === undefined)
+        ) {
+          listSupported = false;
+          t.diagnostic("CLIENT LIST is unsupported here: no resp field");
+        }
+      } catch (err) {
+        if (!CLIENT_LIST_UNSUPPORTED.test(err.message)) {
+          throw err;
+        }
+        listSupported = false;
+        t.diagnostic(`CLIENT LIST is unsupported here: ${err.message}`);
+      }
+    };
+    // `another` causes one more event (a second job). A role socket may be missing in the
+    // first snapshot because a blocked read is between two calls; the extra event proves the
+    // loop ran again, and the snapshot is taken once more. No polling.
+    const expectRoles = async (stage, minimums, another) => {
+      if (!listSupported) {
+        return;
+      }
+      const snapshot = async () =>
+        (await packageSockets(admin)).filter(
+          (row) =>
+            !before.has(row.key) && !row.name.startsWith(CLUSTER_REFRESHER),
+        );
+      // Every eligible socket of EVERY snapshot must be RESP3, so a socket that closes
+      // between the two snapshots is still checked. The retry only serves role presence.
+      const snapshots = [await snapshot()];
+      const short = () =>
+        Object.entries(minimums).some(
+          ([role, min]) =>
+            snapshots.at(-1).filter(roleSockets[role]).length < min,
+        );
+      if (another && short()) {
+        await another();
+        snapshots.push(await snapshot());
+      }
+      const fresh = snapshots.at(-1);
+      const detail = JSON.stringify(
+        snapshots.map((rows) =>
+          rows.map(({ name, cmd, flags, resp }) => ({
+            name,
+            cmd,
+            flags,
+            resp,
+          })),
+        ),
+      );
+      for (const [role, min] of Object.entries(minimums)) {
+        const sockets = fresh.filter(roleSockets[role]);
+        assert.ok(
+          sockets.length >= min,
+          `${stage}: expected at least ${min} ${role} socket(s), saw ${sockets.length}: ${detail}`,
+        );
+      }
+      for (const socket of snapshots.flat()) {
+        assert.equal(
+          socket.resp,
+          "3",
+          `${stage}: socket name=${socket.name} cmd=${socket.cmd}: ${detail}`,
+        );
+      }
+      return fresh;
+    };
+    const completed = (jobId, after) =>
+      nr.waitFor(
+        "debug",
+        (d) =>
+          d.id === $("events-out") &&
+          d.msg.topic === "completed" &&
+          String(d.msg.payload.jobId) === jobId,
+        { ms: 15000, after },
+      );
+    const ran = (jobId, after) =>
+      nr.waitFor(
+        "debug",
+        (d) => d.id === $("run-out") && d.msg.job?.id === jobId,
+        { ms: 15000, after },
+      );
+    const live = (queue) =>
+      proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+        observer: {
+          isLive: (name) => observer.isLive(name),
+          close: async () => {},
+        },
+        queue,
+      });
+    try {
+      nr = await startNodeRed();
+      // The producer.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-1`), cmd));
+      await request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "p",
+        jobopts: { jobId: "j1" },
+      });
+      await expectRoles("producer", { producer: 1 });
+
+      // Adds the worker and its blocking duplicate: a second add-capable socket and one
+      // blocked read.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-2`), cmd, run));
+      let mark = nr.mark();
+      await Promise.all([
+        ran("j2", mark),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "p",
+          jobopts: { jobId: "j2" },
+        }),
+      ]);
+      const workerStage = await expectRoles(
+        "worker",
+        { producer: 2, "worker blocking": 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            ran("j2b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j2b" },
+            }),
+          ]);
+        },
+      );
+      // Adds the events client (an idle socket) and its blocking reader.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-3`), cmd, run, events));
+      await live(`${base}-3`);
+      mark = nr.mark();
+      await Promise.all([
+        completed("j3", mark),
+        ran("j3", mark),
+        request(nr, $, "cmd", {
+          cmd: "add",
+          payload: "p",
+          jobopts: { jobId: "j3" },
+        }),
+      ]);
+      const eventsStage = await expectRoles(
+        "events",
+        { producer: 2, "worker blocking": 1, "events reader": 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            completed("j3b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j3b" },
+            }),
+          ]);
+        },
+      );
+      // QueueEvents holds two connections. Its blocking duplicate is the named reader: BullMQ
+      // names it `...:qe`. Its original client sends no command of its own, so it is told
+      // apart only on a single node, where it adds an unnamed idle socket (the ready check).
+      // A Cluster client opens no data socket until it sends a command, so there the reader's
+      // name is the attribute to check.
+      assert.ok(
+        !eventsStage || eventsStage.some((row) => row.name.endsWith(":qe")),
+        `events: the QueueEvents reader connection is not named: ${JSON.stringify(eventsStage)}`,
+      );
+      const unnamed = (rows) => rows.filter((row) => row.name === "").length;
+      if (kind !== "cluster" && eventsStage && workerStage) {
+        assert.ok(
+          unnamed(eventsStage) >= unnamed(workerStage) + 1,
+          `events: the idle events client socket is missing: ${JSON.stringify(eventsStage)}`,
+        );
+      }
+
+      // Adds the FlowProducer.
+      await markBefore();
+      await nr.deploy(flow(queueNode(`${base}-4`), cmd, run, events, flowNode));
+      await live(`${base}-4`);
+      mark = nr.mark();
+      const [, , reply] = await Promise.all([
+        completed("flow-child", mark),
+        completed("flow-parent", mark),
+        request(nr, $, "flow", {
+          payload: {
+            name: "parent",
+            queueName: `${base}-4`,
+            data: { payload: "pp" },
+            opts: { jobId: "flow-parent" },
+            children: [
+              {
+                name: "child",
+                queueName: `${base}-4`,
+                data: { payload: "cc" },
+                opts: { jobId: "flow-child" },
+              },
+            ],
+          },
+        }),
+      ]);
+      assert.equal(reply.payload.job.id, "flow-parent");
+      await expectRoles(
+        "flow",
+        { producer: 2, "worker blocking": 1, "events reader": 1, flow: 1 },
+        async () => {
+          const again = nr.mark();
+          await Promise.all([
+            completed("j4b", again),
+            request(nr, $, "cmd", {
+              cmd: "add",
+              payload: "p",
+              jobopts: { jobId: "j4b" },
+            }),
+          ]);
+        },
+      );
+    } finally {
+      try {
+        await nr?.stop();
+      } finally {
+        await observer.close();
+      }
+    }
+    if (!listSupported) {
+      t.skip(
+        "CLIENT LIST is unsupported on this deployment; the protocol check was skipped",
+      );
     }
   },
 );

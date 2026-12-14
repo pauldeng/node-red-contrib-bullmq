@@ -9,6 +9,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("agent and user documentation files exist", () => {
   for (const file of [
     "CLAUDE.md",
@@ -33,67 +34,77 @@ test("agent and user documentation files exist", () => {
   }
 });
 
-test("agent instructions keep global rules and the Claude import discoverable", () => {
-  assert.match(read("AGENTS.md"), /^## Before Any Change$/m);
+// K3: a contract on repository files: the Claude instructions import AGENTS.md.
+test("CLAUDE.md imports AGENTS.md", () => {
   assert.match(read("CLAUDE.md"), /^@AGENTS\.md$/m);
 });
 
-test("README documents BullMQ migration, supported deployments, and unsupported features", () => {
-  const readme = read("README.md");
-  for (const text of [
-    "BullMQ 6.3.1",
-    "Node-RED 5",
-    "Node.js 22.9",
-    "@pauldeng/node-red-contrib-bullmq",
-    "npm install @pauldeng/node-red-contrib-bullmq",
-    "https://github.com/pauldeng/node-red-contrib-bullmq",
-    "Redis Cluster",
-    "AWS MemoryDB",
-    "Sentinel",
-    "Unsupported",
-    "maxmemory-policy=noeviction",
-    "Append Only File",
-    "clear text",
-    "Bull v4 Redis data is not automatically migrated",
-  ]) {
-    assert.ok(readme.includes(text), `must include ${text}`);
+// K3: a contract on the shipped example flows: they parse, wire, point at localhost, and carry no credential.
+test("every shipped example flow parses, wires, uses localhost and carries no credential", () => {
+  const files = fs
+    .readdirSync(path.join(repoRoot, "examples"))
+    .filter((name) => name.endsWith(".json"));
+  assert.ok(files.length > 0);
+  for (const file of files) {
+    const flow = JSON.parse(read(`examples/${file}`));
+    const ids = new Set(flow.map((node) => node.id));
+    for (const node of flow) {
+      assert.ok(
+        typeof node.id === "string" && node.id !== "",
+        `${file}: every node has an id`,
+      );
+      assert.ok(
+        !("credentials" in node),
+        `${file}: ${node.id} has credentials`,
+      );
+    }
+    assert.equal(ids.size, flow.length, `${file}: node ids are unique`);
+    for (const node of flow) {
+      for (const output of node.wires ?? []) {
+        for (const target of output) {
+          assert.ok(ids.has(target), `${file}: ${node.id} wires to ${target}`);
+        }
+      }
+      if (
+        ["bullmq cmd", "bullmq run", "bullmq events", "bullmq flow"].includes(
+          node.type,
+        )
+      ) {
+        assert.equal(
+          flow.find((other) => other.id === node.queue)?.type,
+          "bullmq-queue-server",
+          `${file}: ${node.id} names a queue config node`,
+        );
+      }
+    }
+    const configs = flow.filter((node) => node.type === "bullmq-queue-server");
+    assert.ok(configs.length > 0, `${file} has a config node`);
+    for (const config of configs) {
+      assert.ok(
+        config.address === "localhost",
+        `${file}: ${config.name} address is localhost`,
+      );
+      for (const field of ["clusterNodes", "sentinels"]) {
+        assert.ok(!config[field], `${file}: ${config.name} has ${field}`);
+      }
+      assert.ok(
+        !config.deployment || config.deployment === "single",
+        `${file}: ${config.name} is a single-instance config`,
+      );
+      for (const field of [
+        "password",
+        "sentinelPassword",
+        "tlsCa",
+        "tlsCert",
+        "tlsKey",
+      ]) {
+        assert.ok(!(field in config), `${file}: ${config.name} has ${field}`);
+      }
+    }
   }
 });
 
-test("production docs cover persistence, payload protection, and flow retention", () => {
-  const connections = read("docs/CONNECTIONS.md");
-  const nodeGuide = read("docs/NODE_GUIDE.md");
-  for (const text of [
-    "Append Only File",
-    "maxmemory-policy=noeviction",
-    "clear text",
-    "sentinelRetryStrategy",
-  ]) {
-    assert.match(connections, new RegExp(text));
-  }
-  for (const text of ["bullmq flow", "queuesOptions", "job's own `opts`"]) {
-    assert.match(nodeGuide, new RegExp(text));
-  }
-  assert.match(connections, /same Redis hash tag/);
-  assert.match(nodeGuide, /independent root trees/);
-  assert.doesNotMatch(nodeGuide, /only way to add jobs to several queues/);
-});
-
-test("release documentation covers npm and Node-RED Flow Library publication", () => {
-  const release = read("docs/RELEASE.md");
-  for (const text of [
-    "npm pack --dry-run",
-    "npm publish",
-    "trusted publishing",
-    "flows.nodered.org",
-    "Node-RED Flow Library",
-    "npm run test:deployments",
-    "MEMORYDB_ENABLED=1",
-  ]) {
-    assert.ok(release.includes(text), `must include ${text}`);
-  }
-});
-
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include the required basecasts scheduled job flow", () => {
   const example = read("examples/example_flow.json");
   assert.match(example, /"name"\s*:\s*"basecasts"/);
@@ -103,10 +114,10 @@ test("examples include the required basecasts scheduled job flow", () => {
   assert.match(example, /"type"\s*:\s*"bullmq flow"/);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include simple BullMQ feature import flows", () => {
   const fileText = read("examples/bullmq_features.json");
   const example = JSON.parse(fileText);
-  const readme = read("examples/README.md");
   const nodeText = JSON.stringify(example);
   const functionText = example
     .filter((node) => node.type === "function")
@@ -126,7 +137,6 @@ test("examples include simple BullMQ feature import flows", () => {
     "flow: parent plus child",
   ]) {
     assert.ok(nodeText.includes(label), `must include ${label}`);
-    assert.match(readme, new RegExp(label.split(":")[0], "i"));
   }
 
   for (const text of [
@@ -146,10 +156,10 @@ test("examples include simple BullMQ feature import flows", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
   const fileText = read("examples/repeatable_jobs.json");
   const example = JSON.parse(fileText);
-  const readme = read("examples/README.md");
   const nodeText = JSON.stringify(example);
   const functionText = example
     .filter((node) => node.type === "function")
@@ -183,28 +193,109 @@ test("examples include a dedicated BullMQ v6 Job Scheduler flow", () => {
   ]) {
     assert.ok(searchableText.includes(text), `must include ${text}`);
   }
-
-  assert.match(readme, /repeatable_jobs\.json/);
-  assert.match(readme, /stopAndRemoveAllJobs/);
 });
 
-test("testing docs describe the executable Docker deployment matrix", () => {
-  const testing = read("docs/TESTING.md");
-  for (const text of [
-    "npm run test:deployments",
-    "single-noauth",
-    "single-auth",
-    "single-tls",
-    "cluster-auth",
-    "cluster-tls",
-    "sentinel-auth",
-    "sentinel-tls",
-    "MEMORYDB_ENABLED=1",
-  ]) {
-    assert.ok(testing.includes(text), `must include ${text}`);
+const flatten = (text) => text.replace(/\s+/g, " ");
+
+// K3: a contract on repository docs and example flows, not runtime logic.
+test("every supported msg.repeat field has one example in the help, the command docs and an example flow", () => {
+  const fields = {
+    pattern: '{ pattern: "0 9 * * *" }',
+    every: "{ every: 5000 }",
+    tz: '{ pattern: "0 9 * * *", tz: "Asia/Tokyo" }',
+    startDate: '{ every: 60000, startDate: "2030-01-01T00:00:00Z" }',
+    endDate: '{ every: 60000, endDate: "2030-12-31T00:00:00Z" }',
+    limit: "{ every: 5000, limit: 10 }",
+    immediately: '{ pattern: "0 0 1 1 *", immediately: true }',
+    offset: "{ every: 10000, offset: 3000 }",
+  };
+  const html = read("bull-queue.html");
+  const help = html.match(
+    /<script type="text\/html" data-help-name="bullmq cmd">([\s\S]*?)<\/script>/,
+  )[1];
+  const commands = read("docs/COMMANDS.md");
+  const example = JSON.parse(read("examples/repeatable_jobs.json"));
+  const exampleCode = example
+    .filter((node) => node.type === "function")
+    .map((node) => node.func)
+    .join("\n");
+  for (const [field, repeat] of Object.entries(fields)) {
+    assert.ok(help.includes(`<code>${field}</code>`), `help names ${field}`);
+    // The help may break an example over several lines to fit a narrow sidebar.
+    assert.ok(flatten(help).includes(repeat), `help shows ${field}`);
+    assert.ok(
+      commands.includes(`| \`${field}\``),
+      `COMMANDS.md names ${field}`,
+    );
+    assert.ok(commands.includes(`\`${repeat}\``), `COMMANDS.md shows ${field}`);
+    assert.ok(
+      exampleCode.includes(
+        `msg.repeat = ${field === "endDate" ? "{ every: 60000, endDate: Date.now() + 30 * 24 * 3600 * 1000 }" : repeat};`,
+      ),
+      `the example flow shows ${field}`,
+    );
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
+test("the delayed job and scheduler lifecycle examples are documented and complete", () => {
+  const cases = {
+    "examples/delayed_jobs.json": {
+      queues: ["delaycasts", "delaysteps"],
+      code: [
+        "delay: 600000",
+        '"getJobState"',
+        '"getDelayed"',
+        '"getDelayedCount"',
+        "msg.timestamp",
+        '"changeDelay"',
+        '"promoteJob"',
+        '"promoteJobs"',
+        "updateData",
+        "reschedule: true",
+      ],
+      types: ["bullmq cmd", "bullmq run", "bullmq job", "debug", "inject"],
+    },
+    "examples/job_scheduler_lifecycle.json": {
+      queues: ["schedulercasts"],
+      code: [
+        "every: 2000",
+        "version 1",
+        "version 2",
+        "limit: 2",
+        '"getJobScheduler"',
+        '"removeJobScheduler"',
+      ],
+      types: ["bullmq cmd", "bullmq run", "debug", "inject"],
+    },
+  };
+  for (const [file, expected] of Object.entries(cases)) {
+    const example = JSON.parse(read(file));
+    const name = path.basename(file);
+    const code = example.map((node) => node.func || "").join("\n");
+    for (const text of expected.code) {
+      assert.ok(
+        `${code}${JSON.stringify(example)}`.includes(text),
+        `${name} must include ${text}`,
+      );
+    }
+    for (const type of expected.types) {
+      assert.ok(
+        example.some((node) => node.type === type),
+        `${name} must have ${type}`,
+      );
+    }
+    const queues = example.filter(
+      (node) => node.type === "bullmq-queue-server",
+    );
+    assert.deepEqual(
+      queues.map((queue) => queue.name),
+      expected.queues,
+    );
+  }
+});
+
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("repository text does not contain MemoryDB secret assignments", () => {
   const forbiddenPatterns = [
     /MEMORYDB_PASSWORD\s*=\s*["'][^"']+["']/,
@@ -231,6 +322,8 @@ test("repository text does not contain MemoryDB secret assignments", () => {
     "examples/bullmq_features.json",
     "examples/repeatable_jobs.json",
     "examples/scheduled_notifications.json",
+    "examples/delayed_jobs.json",
+    "examples/job_scheduler_lifecycle.json",
     "examples/postgres_backend.json",
     "package.json",
   ];
@@ -244,9 +337,9 @@ test("repository text does not contain MemoryDB secret assignments", () => {
   }
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include a PostgreSQL backend flow", () => {
   const example = JSON.parse(read("examples/postgres_backend.json"));
-  const readme = read("examples/README.md");
   const queue = example.find((node) => node.type === "bullmq-queue-server");
 
   assert.equal(queue.backend, "postgres");
@@ -258,12 +351,6 @@ test("examples include a PostgreSQL backend flow", () => {
   for (const field of ["clusterNodes", "sentinels", "prefix", "db"]) {
     assert.equal(queue[field], "", `${field} must be empty on a postgres flow`);
   }
-  // A shipped flow carries no credential of any kind.
-  assert.equal(queue.address, "localhost");
-  for (const field of ["password", "tlsCa", "tlsCert", "tlsKey"]) {
-    assert.ok(!(field in queue), `a shipped flow must not carry ${field}`);
-  }
-
   // The point of the example is that only the config node differs, so it must
   // really contain a working producer and worker.
   for (const type of ["bullmq cmd", "bullmq run"]) {
@@ -272,14 +359,12 @@ test("examples include a PostgreSQL backend flow", () => {
       `missing ${type}`,
     );
   }
-  assert.match(readme, /postgres_backend\.json/);
-  assert.match(readme, /npm install pg/);
 });
 
+// K3: a contract on repository docs and example flows, not runtime logic.
 test("examples include scheduled and cron notification flows", () => {
   const fileText = read("examples/scheduled_notifications.json");
   const example = JSON.parse(fileText);
-  const readme = read("examples/README.md");
   const functionText = example
     .filter((node) => node.type === "function")
     .map((node) => node.func)
@@ -312,148 +397,5 @@ test("examples include scheduled and cron notification flows", () => {
     "msg.payload.message",
   ]) {
     assert.ok(searchableText.includes(text), `must include ${text}`);
-  }
-
-  // A shipped example that the README does not mention is one nobody finds.
-  assert.match(readme, /scheduled_notifications\.json/);
-  assert.match(readme, /eligible/);
-
-  // Never a real endpoint or secret in a shipped flow.
-  const queue = example.find((node) => node.type === "bullmq-queue-server");
-  assert.equal(queue.address, "localhost");
-  assert.equal(queue.username, "");
-  assert.ok(!("password" in queue), "a shipped flow must carry no password");
-});
-
-test("public package docs and helpers use the BullMQ repo name and Node.js 22.9 support", () => {
-  const files = [
-    "README.md",
-    "docs/REFERENCE_MAP.md",
-    "docs/RULES.md",
-    "docs/ARCHITECTURE.md",
-    "docs/NODE_GUIDE.md",
-    "docs/CHANGE_WORKFLOW.md",
-    "docs/TESTING.md",
-    "docs/TROUBLESHOOTING.md",
-    "docs/MIGRATION.md",
-    "docs/COMMANDS.md",
-    "docs/CONNECTIONS.md",
-    "docs/TELEMETRY.md",
-    "examples/README.md",
-    "package.json",
-    "package-lock.json",
-    "scripts/run-deployment-tests.js",
-    "test/playwright/start-node-red.js",
-  ];
-
-  const allText = files
-    .filter((file) => fs.existsSync(path.join(repoRoot, file)))
-    .map(read)
-    .join("\n");
-
-  assert.doesNotMatch(
-    allText,
-    /github\.com\/pauldeng\/node-red-contrib-bull(?!mq)/,
-    "old repository URL must not remain in public docs or helpers",
-  );
-  assert.doesNotMatch(
-    allText,
-    /Node\.js 24|Node\.js 24\+|>=24/,
-    "Node.js 24 must not remain the public runtime floor",
-  );
-  assert.doesNotMatch(
-    allText,
-    /Node\.js 18|Node\.js 20|Node-RED 4\.1|>=4\.1\.0/,
-    "the retired Node.js 18 / Node-RED 4.1 floors must not creep back",
-  );
-  assert.match(allText, /github\.com\/pauldeng\/node-red-contrib-bullmq/);
-  assert.match(allText, /Node\.js 22\.9/);
-});
-
-test("maintained docs match current BullMQ runtime contracts", () => {
-  const readme = read("README.md");
-  const changelog = read("CHANGELOG.md");
-  const referenceMap = read("docs/REFERENCE_MAP.md");
-  const architecture = read("docs/ARCHITECTURE.md");
-  const nodeGuide = read("docs/NODE_GUIDE.md");
-  const testing = read("docs/TESTING.md");
-  const troubleshooting = read("docs/TROUBLESHOOTING.md");
-  const commands = read("docs/COMMANDS.md");
-  const connections = read("docs/CONNECTIONS.md");
-  const release = read("docs/RELEASE.md");
-
-  for (const example of [
-    "examples/example_flow.json",
-    "examples/bullmq_features.json",
-    "examples/repeatable_jobs.json",
-  ]) {
-    assert.match(readme, new RegExp(example.replaceAll(".", "\\.")));
-  }
-  assert.doesNotMatch(readme, /required `basecasts`/);
-  assert.doesNotMatch(testing, /required `basecasts`/);
-
-  assert.match(referenceMap, /test\/shutdown\.test\.js/);
-  assert.match(referenceMap, /test\/async-style\.test\.js/);
-  assert.match(testing, /shutdown\.test\.js/);
-  assert.match(testing, /async-style\.test\.js/);
-
-  assert.match(architecture, /`bullmq cmd`.*shared queue's backend/i);
-  assert.match(architecture, /config node owns the shared queue/i);
-  assert.doesNotMatch(commands, /msg\.command/);
-  assert.doesNotMatch(nodeGuide, /msg\.command/);
-
-  for (const event of [
-    "active",
-    "added",
-    "cleaned",
-    "completed",
-    "deduplicated",
-    "delayed",
-    "drained",
-    "duplicated",
-    "failed",
-    "paused",
-    "progress",
-    "removed",
-    "resumed",
-    "stalled",
-    "waiting",
-    "waiting-children",
-  ]) {
-    assert.match(nodeGuide, new RegExp(`\\b${event}\\b`));
-  }
-
-  for (const text of [
-    "bare IPv6",
-    "bracketed IPv6",
-    "redis://",
-    "rediss://",
-    "sentinelTls",
-    "URL credentials",
-  ]) {
-    assert.ok(
-      connections.toLowerCase().includes(text.toLowerCase()),
-      `must include ${text}`,
-    );
-  }
-  assert.match(connections, /schemes?.*agree with.*TLS/i);
-  assert.match(connections, /DNS lookup passthrough/i);
-  assert.doesNotMatch(connections, /TLS-enabled cluster discovery/);
-  assert.match(connections, /rejects unauthorized certificates by default/i);
-  assert.doesNotMatch(connections, /`memorydb`.*compatibility alias/i);
-  assert.match(connections, /read only from Node-RED credentials/i);
-
-  assert.doesNotMatch(troubleshooting, /msg\.jobopts\.jobId/);
-  assert.doesNotMatch(release, /\.github\/workflows\/codeql\.yml/);
-  assert.match(release, /Code scanning.*default setup/i);
-
-  for (const text of [
-    "BullMQ 6.3.1",
-    "ioredis 5.11.1",
-    "resource",
-    "URL credentials",
-    "limiter",
-  ]) {
-    assert.match(changelog, new RegExp(text, "i"));
   }
 });

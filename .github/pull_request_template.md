@@ -1,3 +1,5 @@
+<!-- markdownlint-disable-file MD041 -- GitHub inserts this template into the pull request body, under its own title. -->
+
 ## Summary
 
 Describe the change and the affected Node-RED nodes or docs.
@@ -7,10 +9,10 @@ Describe the change and the affected Node-RED nodes or docs.
 - [ ] `npm test`
 - [ ] `npm run test:playwright` for editor changes
 - [ ] `npm run test:deployments` for Redis deployment changes
-- [ ] `npm audit --omit=dev --audit-level=moderate` for release-impacting dependency changes
-- [ ] `npm pack --dry-run` for release packaging changes
+- [ ] `npm audit --omit=dev --audit-level=moderate` for dependency changes that affect the release
+- [ ] `npm pack --dry-run` for changes to the release package
 
 ## Documentation
 
-- [ ] README, node help, examples, and docs are updated when public behavior changes
-- [ ] No Redis, Sentinel, or MemoryDB secrets were added
+- [ ] I updated the README, node help, examples, and docs if public behavior changed
+- [ ] I did not add Redis, Sentinel, or MemoryDB secrets

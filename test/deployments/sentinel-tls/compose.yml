@@ -1,6 +1,6 @@
 services:
   redis-master:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     command:
       - redis-server
@@ -11,7 +11,7 @@ services:
       - redis-master-data:/data
 
   redis-replica-16385:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     command:
       - redis-server
@@ -22,7 +22,7 @@ services:
       - redis-replica-16385-data:/data
 
   redis-replica-16386:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     command:
       - redis-server
@@ -33,7 +33,7 @@ services:
       - redis-replica-16386-data:/data
 
   sentinel-26393:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     depends_on:
       - redis-master
@@ -64,7 +64,7 @@ services:
       - ../tls-certs:/tls:ro
 
   sentinel-26394:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     depends_on:
       - redis-master
@@ -95,7 +95,7 @@ services:
       - ../tls-certs:/tls:ro
 
   sentinel-26395:
-    image: ${REDIS_TOPOLOGY_IMAGE:-redis:7.2-alpine}
+    image: ${REDIS_TOPOLOGY_IMAGE:-redis:8.12.2-alpine}
     network_mode: host
     depends_on:
       - redis-master

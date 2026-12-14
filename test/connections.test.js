@@ -1,38 +1,22 @@
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const net = require("node:net");
 const test = require("node:test");
-
-const { Queue } = require("bullmq");
-const IORedis = require("ioredis");
 
 const {
   buildBullMQOptions,
   buildRedisDescriptor,
-  createRedisConnection,
   normalizeQueueConfig,
   normalizePostgresConfig,
   parseEndpointList,
 } = require("../lib/connections");
 
-test("normalizes standalone Redis config and credential-backed secrets", () => {
-  const config = normalizeQueueConfig(
-    {
-      name: "basecasts",
-      address: "redis.example.test",
-      port: "6380",
-    },
-    { password: "secret" },
-  );
+// Every other connection and config check lives in the live suites. A rejected config node,
+// the stale or blank settings that must keep working, keep counts, telemetry names and a
+// producer that fails fast are all asserted on a real Node-RED with a real store in
+// test/integration-standalone.test.js ("an invalid config node logs its diagnostic ...", "a
+// config node with a blank backend ...", "a bullmq cmd command is rejected, not queued ...").
+// The tests below stay, each for the reason on its comment (GOAL.md section 5).
 
-  assert.equal(config.queueName, "basecasts");
-  assert.equal(config.deployment, "single");
-  assert.equal(config.host, "redis.example.test");
-  assert.equal(config.port, 6380);
-  assert.equal(config.password, "secret");
-  assert.equal(config.tls, false);
-});
-
+// K4: the exact ioredis options each role receives (credentials, TLS, retry limit); a live Redis shows only that a connection works.
 test("builds role-specific standalone Redis descriptors", () => {
   const config = normalizeQueueConfig(
     {
@@ -62,6 +46,7 @@ test("builds role-specific standalone Redis descriptors", () => {
   assert.equal(worker.options.maxRetriesPerRequest, null);
 });
 
+// K4: the exact Cluster options (startup nodes, hash-tag prefix, retry strategy); the Docker matrix (test:deployments) shows only that a two-node cluster works. The MemoryDB hostname lookup is K1: MemoryDB is not available locally.
 test("builds Cluster and MemoryDB descriptors with a BullMQ hash-tag prefix", () => {
   const config = normalizeQueueConfig(
     {
@@ -86,24 +71,19 @@ test("builds Cluster and MemoryDB descriptors with a BullMQ hash-tag prefix", ()
   assert.deepEqual(descriptor.options.redisOptions.tls, {
     rejectUnauthorized: true,
   });
-  assert.equal(typeof descriptor.options.dnsLookup, "function");
+  // MemoryDB: the cluster-node hostname is kept as the TLS name, so the lookup returns it unchanged.
+  let looked;
+  descriptor.options.dnsLookup("some-host", (err, address) => {
+    looked = { err, address };
+  });
+  assert.deepEqual(looked, { err: null, address: "some-host" });
+  assert.equal(descriptor.options.slotsRefreshTimeout, 2000);
+  assert.equal(descriptor.options.maxRedirections, 16);
 
   const bullmqOptions = buildBullMQOptions(config, descriptor);
   assert.equal(bullmqOptions.prefix, "{bull}");
-});
 
-test("rejects a Cluster prefix without a Redis hash tag", () => {
-  assert.throws(
-    () =>
-      normalizeQueueConfig({
-        name: "clustered",
-        deployment: "cluster",
-        clusterNodes: "redis.example.test:6379",
-        prefix: "bull",
-      }),
-    /Cluster BullMQ prefix must contain a Redis hash tag/,
-  );
-
+  // A Cluster prefix that carries its own hash tag is kept as it is.
   assert.equal(
     normalizeQueueConfig({
       name: "clustered",
@@ -115,6 +95,7 @@ test("rejects a Cluster prefix without a Redis hash tag", () => {
   );
 });
 
+// K4: the exact Sentinel options (separate Sentinel auth and TLS, master name); the Docker matrix shows only that a failover-capable set works on 127.0.0.1.
 test("builds Sentinel descriptors with separate Sentinel auth and TLS", () => {
   const config = normalizeQueueConfig(
     {
@@ -152,21 +133,87 @@ test("builds Sentinel descriptors with separate Sentinel auth and TLS", () => {
   assert.equal(descriptor.options.maxRetriesPerRequest, null);
 });
 
-test("rejects removed config aliases and plaintext secrets", () => {
-  assert.throws(
-    () => normalizeQueueConfig({ name: "queue", deployment: "memorydb" }),
-    /Unsupported Redis deployment mode/,
+// K4: ioredis receives the client certificate and key, and only a producer skips waiting for ready; a live Redis shows only that a connection works.
+test("forwards the client cert and key, and sets skipWaitingForReady for producers only", () => {
+  const config = normalizeQueueConfig(
+    { name: "mtls", address: "redis.example.test", tls: true },
+    { tlsCa: "ca-pem", tlsCert: "cert-pem", tlsKey: "key-pem" },
   );
-  assert.throws(
-    () => normalizeQueueConfig({ name: "queue", password: "plaintext" }),
-    /must be stored in Node-RED credentials/,
+  for (const role of ["producer", "worker", "events"]) {
+    const { ca, cert, key } = buildRedisDescriptor(config, role).options.tls;
+    assert.deepEqual(
+      { ca, cert, key },
+      {
+        ca: "ca-pem",
+        cert: "cert-pem",
+        key: "key-pem",
+      },
+    );
+  }
+
+  const connection = {};
+  assert.equal(
+    buildBullMQOptions(config, connection, undefined, "producer")
+      .skipWaitingForReady,
+    true,
   );
-  assert.throws(
-    () => normalizeQueueConfig({ name: "queue", mode: "cluster" }),
-    /Unsupported config field: mode/,
-  );
+  for (const role of ["worker", "events"]) {
+    assert.equal(
+      Object.hasOwn(
+        buildBullMQOptions(config, connection, undefined, role),
+        "skipWaitingForReady",
+      ),
+      false,
+      role,
+    );
+  }
 });
 
+// K4: the Sentinel TLS switch is independent of the data TLS switch; the Docker matrix enables both together.
+test("sets Sentinel TLS independently of data TLS", () => {
+  const sentinelOnly = buildRedisDescriptor(
+    normalizeQueueConfig(
+      {
+        name: "sentinel-only",
+        deployment: "sentinel",
+        sentinels: "sentinel-a.example.test:26379",
+        sentinelMasterName: "mymaster",
+        tls: false,
+        sentinelTls: true,
+        tlsRejectUnauthorized: false,
+        tlsServerName: "db.example.test",
+      },
+      { tlsCa: "ca-pem", tlsCert: "cert-pem", tlsKey: "key-pem" },
+    ),
+    "producer",
+  );
+  assert.equal(Object.hasOwn(sentinelOnly.options, "tls"), false);
+  assert.equal(sentinelOnly.options.enableTLSForSentinelMode, true);
+  assert.deepEqual(sentinelOnly.options.sentinelTLS, {
+    rejectUnauthorized: false,
+    servername: "db.example.test",
+    ca: "ca-pem",
+    cert: "cert-pem",
+    key: "key-pem",
+  });
+
+  const dataOnly = buildRedisDescriptor(
+    normalizeQueueConfig({
+      name: "data-only",
+      deployment: "sentinel",
+      sentinels: "sentinel-a.example.test:26379",
+      sentinelMasterName: "mymaster",
+      tls: true,
+      sentinelTls: false,
+    }),
+    "producer",
+  );
+  assert.equal(typeof dataOnly.options.tls, "object");
+  assert.notEqual(dataOnly.options.enableTLSForSentinelMode, true);
+  assert.equal(Object.hasOwn(dataOnly.options, "sentinelTLS"), false);
+});
+
+// K4: the exact parse of array-valued and multi-host lists; a live topology shows only that it connects.
 test("parses endpoint lists from strings and arrays", () => {
   assert.deepEqual(parseEndpointList("host-a:6379, host-b:6380"), [
     { host: "host-a", port: 6379 },
@@ -181,6 +228,7 @@ test("parses endpoint lists from strings and arrays", () => {
   );
 });
 
+// K4: the exact parse of IPv6 and hostname endpoints; the matrix uses 127.0.0.1 only.
 test("parses hostnames, IPv6, and credential-free Redis URLs", () => {
   assert.deepEqual(
     parseEndpointList(
@@ -197,114 +245,7 @@ test("parses hostnames, IPv6, and credential-free Redis URLs", () => {
   );
 });
 
-test("rejects credentials embedded in Redis endpoint URLs", () => {
-  assert.throws(
-    () => parseEndpointList("redis://user:secret@redis.example.test:6379"),
-    /endpoint URLs cannot include credentials/i,
-  );
-});
-
-test("normalizes telemetry config with a blank service name", () => {
-  const config = normalizeQueueConfig({
-    name: "basecasts",
-  });
-
-  assert.equal(config.telemetry, false);
-  assert.equal(config.telemetryServiceName, undefined);
-  assert.equal(config.telemetryMetrics, false);
-});
-
-test("normalizes telemetry config when enabled", () => {
-  const config = normalizeQueueConfig({
-    name: "basecasts",
-    telemetry: true,
-    telemetryServiceName: "my-service",
-    telemetryMetrics: true,
-  });
-
-  assert.equal(config.telemetry, true);
-  assert.equal(config.telemetryServiceName, "my-service");
-  assert.equal(config.telemetryMetrics, true);
-});
-
-test("buildBullMQOptions omits the telemetry key entirely when no telemetry instance is passed", () => {
-  const config = normalizeQueueConfig({ name: "basecasts" });
-  const options = buildBullMQOptions(config, { fake: "connection" });
-
-  assert.equal(Object.hasOwn(options, "telemetry"), false);
-});
-
-test("buildBullMQOptions sets telemetry only when an instance is passed", () => {
-  const config = normalizeQueueConfig({ name: "basecasts" });
-  const telemetry = { fake: "telemetry" };
-  const options = buildBullMQOptions(config, { fake: "connection" }, telemetry);
-
-  assert.equal(Object.hasOwn(options, "telemetry"), true);
-  assert.equal(options.telemetry, telemetry);
-});
-
-test("rejects endpoint URL schemes that contradict topology TLS", () => {
-  assert.throws(
-    () =>
-      normalizeQueueConfig({
-        name: "clustered",
-        deployment: "cluster",
-        clusterNodes: "rediss://redis.example.test:6379",
-        tls: false,
-      }),
-    /rediss:\/\/.*TLS.*enabled/i,
-  );
-  assert.throws(
-    () =>
-      normalizeQueueConfig({
-        name: "clustered",
-        deployment: "cluster",
-        clusterNodes: "redis://redis.example.test:6379",
-        tls: true,
-      }),
-    /redis:\/\/.*TLS.*disabled/i,
-  );
-  assert.throws(
-    () =>
-      normalizeQueueConfig({
-        name: "sentinel",
-        deployment: "sentinel",
-        sentinelMasterName: "mymaster",
-        sentinels: "rediss://sentinel.example.test:26379",
-        sentinelTls: false,
-      }),
-    /rediss:\/\/.*Sentinel TLS.*enabled/i,
-  );
-});
-
-test("producer connections fail fast instead of queueing commands while Redis is unreachable", () => {
-  const config = normalizeQueueConfig({ name: "prod" }, {});
-
-  // A producer must reject promptly: a bullmq cmd node awaits the command, so a
-  // queued-forever command means done() never fires and the message is lost.
-  const producerOptions = buildBullMQOptions(config, {}, undefined, "producer");
-  assert.equal(producerOptions.skipWaitingForReady, true);
-
-  // But NOT by disabling the offline queue, even though BullMQ's guide
-  // suggests it for producers: measured against a healthy Redis that rejects
-  // any command issued during the connect window, which is every deploy-time
-  // message in Node-RED. maxRetriesPerRequest is what bounds a dead Redis.
-  for (const role of ["producer", "worker", "events"]) {
-    const descriptor = buildRedisDescriptor(config, role);
-    assert.notEqual(descriptor.options.enableOfflineQueue, false, role);
-  }
-  assert.equal(
-    buildRedisDescriptor(config, "producer").options.maxRetriesPerRequest,
-    1,
-  );
-
-  // Consumers must keep waiting for the connection to come back instead.
-  for (const role of ["worker", "events"]) {
-    const options = buildBullMQOptions(config, {}, undefined, role);
-    assert.equal(Object.hasOwn(options, "skipWaitingForReady"), false);
-  }
-});
-
+// K4: the exact retry intervals (1 s to 20 s) cannot be observed without waiting out a real outage.
 test("reconnect backoff uses the BullMQ production range for every role", () => {
   const config = normalizeQueueConfig({ name: "prod" }, {});
 
@@ -342,130 +283,7 @@ test("reconnect backoff uses the BullMQ production range for every role", () => 
   assert.equal(sentinel.options.sentinelRetryStrategy(50), 20000);
 });
 
-test(
-  "a real producer command rejects promptly when Redis is unavailable",
-  { timeout: 3000 },
-  async () => {
-    const server = net.createServer((socket) => socket.destroy());
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening", { signal: AbortSignal.timeout(2000) });
-
-    const port = server.address().port;
-    const config = normalizeQueueConfig({
-      name: "unavailable",
-      address: "127.0.0.1",
-      port,
-    });
-    const connection = createRedisConnection(
-      buildRedisDescriptor(config, "producer"),
-      IORedis,
-    );
-    connection.on("error", () => {});
-    const queue = new Queue(
-      config.queueName,
-      buildBullMQOptions(config, connection, undefined, "producer"),
-    );
-    queue.on("error", () => {});
-
-    try {
-      await assert.rejects(
-        queue.add("probe", {}),
-        /Reached the max retries per request limit/,
-      );
-    } finally {
-      connection.disconnect(false);
-      server.close();
-      await once(server, "close", { signal: AbortSignal.timeout(2000) });
-    }
-  },
-);
-
-test("queue-level auto-removal normalizes into BullMQ defaultJobOptions", () => {
-  const bounded = normalizeQueueConfig(
-    { name: "q", removeOnComplete: "100", removeOnFail: "500" },
-    {},
-  );
-  assert.deepEqual(bounded.defaultJobOptions, {
-    removeOnComplete: 100,
-    removeOnFail: 500,
-  });
-
-  // Blank means "keep every job", which is BullMQ's own default and unbounded.
-  const unbounded = normalizeQueueConfig(
-    { name: "q", removeOnComplete: "", removeOnFail: "" },
-    {},
-  );
-  assert.equal(unbounded.defaultJobOptions, undefined);
-
-  assert.throws(
-    () => normalizeQueueConfig({ name: "q", removeOnComplete: "-1" }, {}),
-    /removeOnComplete/,
-  );
-  assert.throws(
-    () => normalizeQueueConfig({ name: "q", removeOnFail: "not-a-number" }, {}),
-    /removeOnFail/,
-  );
-});
-
-// ---------------------------------------------------------------------------
-// backend seam
-// ---------------------------------------------------------------------------
-
-test("absent or blank backend means redis, and the redis config shape is unchanged", () => {
-  const absent = normalizeQueueConfig({ name: "basecasts" });
-  assert.equal(Object.hasOwn(absent, "backend"), false);
-  assert.equal(absent.host, "localhost");
-
-  const blank = normalizeQueueConfig({ name: "basecasts", backend: "" });
-  assert.equal(Object.hasOwn(blank, "backend"), false);
-});
-
-test("rejects an unsupported backend value", () => {
-  assert.throws(
-    () => normalizeQueueConfig({ name: "q", backend: "mongodb" }),
-    /Unsupported backend: mongodb/,
-  );
-});
-
-test("postgres backend ignores Redis-only fields instead of throwing", () => {
-  // A flow switched from Redis to postgres keeps its hidden Redis rows in the
-  // saved JSON -- deployment, clusterNodes, sentinelMasterName, and prefix
-  // must not be validated or cause an error.
-  const config = normalizeQueueConfig({
-    name: "switched",
-    backend: "postgres",
-    deployment: "cluster",
-    clusterNodes: "not-even-a-valid-host-list::::",
-    sentinelMasterName: "",
-    prefix: "myprefix",
-    address: "pg.example.test",
-    database: "jobs",
-  });
-
-  assert.equal(config.backend, "postgres");
-  assert.equal(config.postgres.host, "pg.example.test");
-  assert.equal(config.postgres.database, "jobs");
-  assert.equal(Object.hasOwn(config, "prefix"), false);
-  assert.equal(Object.hasOwn(config, "deployment"), false);
-});
-
-test("postgres backend still rejects removed aliases and plaintext secrets", () => {
-  assert.throws(
-    () =>
-      normalizeQueueConfig({ name: "q", backend: "postgres", mode: "cluster" }),
-    /Unsupported config field: mode/,
-  );
-  assert.throws(
-    () =>
-      normalizeQueueConfig({
-        name: "q",
-        backend: "postgres",
-        password: "plaintext",
-      }),
-    /must be stored in Node-RED credentials/,
-  );
-});
-
+// K4: the default host, port, pool size and connect timeout; the Docker-assigned fixture port means no live test reaches the defaults.
 test("normalizePostgresConfig: every field default", () => {
   const config = normalizePostgresConfig({ name: "q" }, {});
 
@@ -485,63 +303,7 @@ test("normalizePostgresConfig: every field default", () => {
   assert.equal(Object.hasOwn(config.postgres, "ssl"), false);
 });
 
-test("normalizePostgresConfig: every field set, including credentials", () => {
-  const config = normalizePostgresConfig(
-    {
-      name: "orders",
-      address: "pg.example.test",
-      port: "5433",
-      database: "orders",
-      username: "app",
-      schema: "myschema",
-      max: "5",
-      migrate: false,
-    },
-    { password: "pg-secret" },
-  );
-
-  assert.deepEqual(config.postgres, {
-    host: "pg.example.test",
-    port: 5433,
-    database: "orders",
-    user: "app",
-    password: "pg-secret",
-    schema: "myschema",
-    max: 5,
-    connectionTimeoutMillis: 10000,
-    migrate: false,
-  });
-});
-
-test("normalizePostgresConfig: pool max rejects 0 but blank means the default", () => {
-  assert.throws(
-    () => normalizePostgresConfig({ name: "q", max: "0" }, {}),
-    /pool max must be a positive whole number/i,
-  );
-  assert.throws(
-    () => normalizePostgresConfig({ name: "q", max: "-1" }, {}),
-    /pool max must be a positive whole number/i,
-  );
-  assert.equal(
-    normalizePostgresConfig({ name: "q", max: "" }, {}).postgres.max,
-    2,
-  );
-});
-
-test("normalizePostgresConfig: invalid port is reported as PostgreSQL, not Redis", () => {
-  assert.throws(
-    () => normalizePostgresConfig({ name: "q", port: "70000" }, {}),
-    /Invalid PostgreSQL port/,
-  );
-});
-
-test("normalizePostgresConfig: requires a queue name", () => {
-  assert.throws(
-    () => normalizePostgresConfig({}, {}),
-    /BullMQ queue name is required/,
-  );
-});
-
+// K1: client certificate, key and server name; the PostgreSQL TLS fixture does not require client certificates, and the live suite (integration-postgres-tls.test.js) covers the CA and verify flag.
 test("normalizePostgresConfig: ssl is built from the shared TLS fields when tls is on, absent when off", () => {
   const withTls = normalizePostgresConfig(
     {
@@ -564,6 +326,7 @@ test("normalizePostgresConfig: ssl is built from the shared TLS fields when tls 
   assert.equal(Object.hasOwn(withoutTls.postgres, "ssl"), false);
 });
 
+// K4: an option with no live signal on PostgreSQL (the Redis half is live: a command is rejected, not queued, while Redis is down).
 test("buildBullMQOptions omits skipWaitingForReady for postgres, keeps it for redis producers", () => {
   const postgresConfig = normalizeQueueConfig({
     name: "q",
@@ -585,4 +348,16 @@ test("buildBullMQOptions omits skipWaitingForReady for postgres, keeps it for re
     "producer",
   );
   assert.equal(redisOptions.skipWaitingForReady, true);
+});
+
+// K4: the exact pool size that reaches pg; a live pool of five or of two both run jobs.
+test("normalizePostgresConfig: a configured pool max reaches pg as a number", () => {
+  assert.equal(
+    normalizePostgresConfig({ name: "q", max: "5" }, {}).postgres.max,
+    5,
+  );
+  assert.equal(
+    normalizePostgresConfig({ name: "q", max: "" }, {}).postgres.max,
+    2,
+  );
 });

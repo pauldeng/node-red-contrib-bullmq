@@ -13,6 +13,7 @@ function exists(relativePath) {
   return fs.existsSync(path.join(repoRoot, relativePath));
 }
 
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
 test("package exposes a Docker deployment matrix test command", () => {
   const packageJson = require("../package.json");
 
@@ -23,6 +24,7 @@ test("package exposes a Docker deployment matrix test command", () => {
   assert.ok(exists("scripts/run-deployment-tests.js"));
 });
 
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
 test("Docker deployment fixtures cover Redis topologies and PostgreSQL", () => {
   const requiredFiles = [
     "test/deployments/single-noauth/compose.yml",
@@ -67,6 +69,7 @@ test("Docker deployment fixtures cover Redis topologies and PostgreSQL", () => {
   assert.match(read("test/deployments/postgres-tls/compose.yml"), /ssl=on/);
 });
 
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
 test("Docker Redis fixtures use BullMQ production-safe memory policy", () => {
   for (const file of [
     "test/deployments/single-noauth/compose.yml",
@@ -87,6 +90,7 @@ test("Docker Redis fixtures use BullMQ production-safe memory policy", () => {
   }
 });
 
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
 test("Docker deployment fixtures avoid common local Redis host ports", () => {
   const fixtureText = [
     "test/deployments/single-noauth/compose.yml",
@@ -116,22 +120,19 @@ test("Docker deployment fixtures avoid common local Redis host ports", () => {
   assert.match(fixtureText, /BULLMQ_SINGLE_AUTH_PORT:-16380/);
 });
 
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
 test("Docker runner keeps AWS MemoryDB optional and environment-only", () => {
   const runner = read("scripts/run-deployment-tests.js");
 
-  for (const name of [
-    "single-noauth",
-    "single-auth",
-    "single-tls",
-    "cluster-auth",
-    "cluster-tls",
-    "sentinel-auth",
-    "sentinel-tls",
-    "postgres-plain",
-    "postgres-tls",
-  ]) {
-    assert.match(runner, new RegExp(name));
-  }
+  // The deployments the runner iterates are exactly the ones the tier manifest requires.
+  const defined = require("../scripts/run-deployment-tests.js")
+    .buildDeployments()
+    .map((deployment) => deployment.name);
+  assert.deepEqual(
+    defined.sort(),
+    [...require("./required-cases.json").deployments].sort(),
+    "the runner and test/required-cases.json name the same deployments",
+  );
 
   assert.match(runner, /MEMORYDB_ENABLED/);
   assert.match(runner, /BULLMQ_BACKEND/);
@@ -139,4 +140,59 @@ test("Docker runner keeps AWS MemoryDB optional and environment-only", () => {
   assert.match(runner, /MEMORYDB_ENDPOINT/);
   assert.match(runner, /MEMORYDB_PASSWORD/);
   assert.doesNotMatch(runner, /clustercfg\.memdb\.bchgcd/);
+});
+
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
+test("Docker fixtures and the local test stores use the pinned images", () => {
+  // Each image declaration is checked on its own, so one file that drifts to
+  // another tag (redis:8-alpine, postgres:latest) fails this test.
+  const deployments = fs
+    .readdirSync(path.join(repoRoot, "test/deployments"), {
+      withFileTypes: true,
+    })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  let checked = 0;
+  for (const name of deployments) {
+    const file = `test/deployments/${name}/compose.yml`;
+    if (!exists(file)) continue;
+    for (const [, image] of read(file).matchAll(/^\s*image:\s*(.+)$/gm)) {
+      const pin = name.startsWith("postgres")
+        ? "postgres:19.0-alpine"
+        : "redis:8.12.2-alpine";
+      assert.ok(image.trim().endsWith(`${pin}}`), `${file}: ${image}`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 20, `only ${checked} compose images checked`);
+
+  const from = [
+    ...read("test/deployments/postgres-tls/Dockerfile").matchAll(
+      /^FROM\s+(.+)$/gm,
+    ),
+  ].map((match) => match[1].trim());
+  assert.deepEqual(from, ["postgres:19.0-alpine"]);
+
+  const stores = read("test/helpers/stores.js");
+  assert.match(stores, /^const REDIS_IMAGE = "redis:8\.12\.2-alpine";$/m);
+  assert.match(stores, /^const POSTGRES_IMAGE = "postgres:19\.0-alpine";$/m);
+  // Redis runs only in the container: no local redis-server binary is started.
+  assert.doesNotMatch(
+    stores,
+    /(?:commandAvailable|spawn|execFile(?:Sync|Async)?)\(\s*["']redis-server["']/,
+  );
+});
+
+// K3: a contract on the Docker fixture files and the matrix runner, not runtime logic.
+test("plain-text Redis Cluster fixture acknowledges its unauthenticated bus port", () => {
+  // Redis 8.12 refuses to start a cluster node whose bus port has no TLS unless
+  // cluster-bus-port-protected-mode is off. The fixture binds to 127.0.0.1.
+  for (const file of [
+    "test/deployments/cluster-auth/redis-7000.conf",
+    "test/deployments/cluster-auth/redis-7001.conf",
+  ]) {
+    const conf = read(file);
+    assert.match(conf, /^bind 127\.0\.0\.1$/m, file);
+    assert.match(conf, /^cluster-bus-port-protected-mode no$/m, file);
+  }
 });

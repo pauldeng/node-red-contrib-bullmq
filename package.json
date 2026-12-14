@@ -1,6 +1,6 @@
 {
   "name": "@pauldeng/node-red-contrib-bullmq",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "BullMQ job queue nodes for Node-RED, backed by Redis or PostgreSQL",
   "main": "bull-queue.js",
   "files": [
@@ -12,31 +12,31 @@
     "docs/*.md"
   ],
   "engines": {
-    "node": ">=22.9"
+    "node": ">=24"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "test:unit": "node --test test/*.test.js",
-    "test:integration": "BULLMQ_INTEGRATION=1 node --test test/integration-standalone.test.js",
+    "test:integration": "BULLMQ_INTEGRATION=1 node --test --test-concurrency=1 test/integration-harness.test.js test/integration-standalone.test.js",
     "test:deployments": "node scripts/run-deployment-tests.js",
     "test:playwright": "playwright test",
+    "test:ci": "node scripts/run-tier.js ci",
+    "test:full": "node scripts/run-tier.js full",
+    "profile": "node scripts/profile.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "lint:md": "markdownlint-cli2",
     "validate": "npx --yes node-red-dev validate"
   },
   "dependencies": {
-    "bullmq": "6.3.1",
-    "ioredis": "5.11.1"
+    "bullmq": "6.7.14",
+    "ioredis": "6.2.0",
+    "pg": "8.23.1"
   },
   "peerDependencies": {
-    "bullmq-otel": ">=2.0.0",
-    "pg": ">=8.0.0"
+    "bullmq-otel": ">=2.0.0"
   },
   "peerDependenciesMeta": {
     "bullmq-otel": {
-      "optional": true
-    },
-    "pg": {
       "optional": true
     }
   },
@@ -76,11 +76,12 @@
     "email": "dengpeng.cn@gmail.com"
   },
   "devDependencies": {
-    "@playwright/test": "1.62.1",
+    "@opentelemetry/api": "1.10.0",
+    "@playwright/test": "1.66.0",
     "bullmq-otel": "2.0.1",
-    "node-red": "5.0.4",
-    "node-red-node-test-helper": "^0.3.6",
-    "pg": "8.23.0",
-    "prettier": "3.9.6"
+    "c8": "12.0.0",
+    "markdownlint-cli2": "0.24.2",
+    "node-red": "5.0.10",
+    "prettier": "3.10.2"
   }
 }

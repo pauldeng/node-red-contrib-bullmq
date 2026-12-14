@@ -1,0 +1,640 @@
+[
+  {
+    "id": "flow-delayed-jobs",
+    "type": "tab",
+    "label": "BullMQ delayed jobs",
+    "disabled": false,
+    "info": "Delayed jobs: add with a delay, read, move, promote, debounce with deduplication.reschedule, and a step job that delays itself."
+  },
+  {
+    "id": "queue-delayed-jobs",
+    "type": "bullmq-queue-server",
+    "name": "delaycasts",
+    "deployment": "single",
+    "address": "localhost",
+    "port": "6379",
+    "db": "",
+    "clusterNodes": "",
+    "sentinels": "",
+    "sentinelMasterName": "",
+    "username": "",
+    "sentinelUsername": "",
+    "tls": false,
+    "sentinelTls": false,
+    "tlsRejectUnauthorized": true,
+    "tlsServerName": "",
+    "prefix": ""
+  },
+  {
+    "id": "queue-delayed-steps",
+    "type": "bullmq-queue-server",
+    "name": "delaysteps",
+    "deployment": "single",
+    "address": "localhost",
+    "port": "6379",
+    "db": "",
+    "clusterNodes": "",
+    "sentinels": "",
+    "sentinelMasterName": "",
+    "username": "",
+    "sentinelUsername": "",
+    "tls": false,
+    "sentinelTls": false,
+    "tlsRejectUnauthorized": true,
+    "tlsServerName": "",
+    "prefix": ""
+  },
+  {
+    "id": "cmd-delayed-jobs",
+    "type": "bullmq cmd",
+    "z": "flow-delayed-jobs",
+    "name": "delay: send command",
+    "queue": "queue-delayed-jobs",
+    "x": 760,
+    "y": 120,
+    "wires": [["debug-delay-result"]]
+  },
+  {
+    "id": "debug-delay-result",
+    "type": "debug",
+    "z": "flow-delayed-jobs",
+    "name": "command result",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 1000,
+    "y": 120,
+    "wires": []
+  },
+  {
+    "id": "run-delayed-jobs",
+    "type": "bullmq run",
+    "z": "flow-delayed-jobs",
+    "name": "delay: worker",
+    "queue": "queue-delayed-jobs",
+    "completionMode": "immediate",
+    "ackTimeout": 300000,
+    "concurrency": 1,
+    "limiterMax": "",
+    "limiterDuration": "",
+    "x": 160,
+    "y": 840,
+    "wires": [["debug-delay-worker"]]
+  },
+  {
+    "id": "debug-delay-worker",
+    "type": "debug",
+    "z": "flow-delayed-jobs",
+    "name": "worker output",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 420,
+    "y": 840,
+    "wires": []
+  },
+  {
+    "id": "inject-delay-add",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: add job with delay",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 120,
+    "wires": [["fn-delay-add"]]
+  },
+  {
+    "id": "fn-delay-add",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "add job with delay",
+    "func": "msg.cmd = \"add\";\nmsg.payload = \"report\";\nmsg.jobopts = { jobId: \"delayed-report\", delay: 600000, removeOnComplete: true };\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 120,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-state",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getJobState",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 190,
+    "wires": [["fn-delay-state"]]
+  },
+  {
+    "id": "fn-delay-state",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getJobState",
+    "func": "msg.cmd = \"getJobState\";\nmsg.jobId = \"delayed-report\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 190,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-list",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayed",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 260,
+    "wires": [["fn-delay-list"]]
+  },
+  {
+    "id": "fn-delay-list",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayed",
+    "func": "msg.cmd = \"getDelayed\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 260,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-count-all",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 330,
+    "wires": [["fn-delay-count-all"]]
+  },
+  {
+    "id": "fn-delay-count-all",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount",
+    "func": "msg.cmd = \"getDelayedCount\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 330,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-count-5min",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount before +5 minutes",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 400,
+    "wires": [["fn-delay-count-5min"]]
+  },
+  {
+    "id": "fn-delay-count-5min",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount (due in 5 minutes)",
+    "func": "msg.cmd = \"getDelayedCount\";\nmsg.timestamp = Date.now() + 5 * 60 * 1000;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 400,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-count-20min",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: getDelayedCount before +20 minutes",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 470,
+    "wires": [["fn-delay-count-20min"]]
+  },
+  {
+    "id": "fn-delay-count-20min",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "getDelayedCount (due in 20 minutes)",
+    "func": "msg.cmd = \"getDelayedCount\";\nmsg.timestamp = Date.now() + 20 * 60 * 1000;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 470,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-change",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: changeDelay to 5 minutes",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 540,
+    "wires": [["fn-delay-change"]]
+  },
+  {
+    "id": "fn-delay-change",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "changeDelay to 5 minutes",
+    "func": "msg.cmd = \"changeDelay\";\nmsg.jobId = \"delayed-report\";\nmsg.delay = 300000;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 540,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-promote",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: promoteJob (run now)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 610,
+    "wires": [["fn-delay-promote"]]
+  },
+  {
+    "id": "fn-delay-promote",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "promoteJob (run now)",
+    "func": "msg.cmd = \"promoteJob\";\nmsg.jobId = \"delayed-report\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 610,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-delay-promote-all",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: promoteJobs (run all now)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 750,
+    "wires": [["fn-delay-promote-all"]]
+  },
+  {
+    "id": "fn-delay-promote-all",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "promoteJobs (run all now)",
+    "func": "msg.cmd = \"promoteJobs\";\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 750,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "cmd-delay-steps",
+    "type": "bullmq cmd",
+    "z": "flow-delayed-jobs",
+    "name": "step: send command",
+    "queue": "queue-delayed-steps",
+    "x": 760,
+    "y": 910,
+    "wires": [["debug-delay-result"]]
+  },
+  {
+    "id": "inject-step-add",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "step: add order job",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 910,
+    "wires": [["fn-step-add"]]
+  },
+  {
+    "id": "fn-step-add",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "add step job",
+    "func": "msg.cmd = \"add\";\nmsg.jobData = { step: \"first\" };\nmsg.jobopts = { jobId: \"order-\" + Date.now() };\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 910,
+    "wires": [["cmd-delay-steps"]]
+  },
+  {
+    "id": "run-step-worker",
+    "type": "bullmq run",
+    "z": "flow-delayed-jobs",
+    "name": "step: manual worker",
+    "queue": "queue-delayed-steps",
+    "completionMode": "manual",
+    "ackTimeout": 300000,
+    "concurrency": 1,
+    "limiterMax": "",
+    "limiterDuration": "",
+    "x": 160,
+    "y": 990,
+    "wires": [["fn-step-route"]]
+  },
+  {
+    "id": "fn-step-route",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "route by step",
+    "func": "if (msg.job.data.step === \"second\") {\n  msg.result = \"step two done\";\n  return [null, msg];\n}\nmsg.jobData = { step: \"second\" };\nmsg.delay = 1000;\nreturn [msg, null];",
+    "outputs": 2,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 990,
+    "wires": [["job-step-record"], ["job-step-finish"]]
+  },
+  {
+    "id": "job-step-record",
+    "type": "bullmq job",
+    "z": "flow-delayed-jobs",
+    "name": "record step: updateData",
+    "action": "updateData",
+    "x": 640,
+    "y": 970,
+    "wires": [["job-step-delay"]]
+  },
+  {
+    "id": "job-step-delay",
+    "type": "bullmq job",
+    "z": "flow-delayed-jobs",
+    "name": "delay: moveToDelayed",
+    "action": "moveToDelayed",
+    "x": 860,
+    "y": 970,
+    "wires": [["debug-step-output"]]
+  },
+  {
+    "id": "job-step-finish",
+    "type": "bullmq job",
+    "z": "flow-delayed-jobs",
+    "name": "finish: complete",
+    "action": "complete",
+    "x": 640,
+    "y": 1030,
+    "wires": [["debug-step-output"]]
+  },
+  {
+    "id": "debug-step-output",
+    "type": "debug",
+    "z": "flow-delayed-jobs",
+    "name": "step output",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 1080,
+    "y": 1000,
+    "wires": []
+  },
+  {
+    "id": "inject-delay-add-second",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "delay: add a second delayed job",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "str",
+    "x": 190,
+    "y": 680,
+    "wires": [["fn-delay-add-second"]]
+  },
+  {
+    "id": "fn-delay-add-second",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "add second delayed job",
+    "func": "msg.cmd = \"add\";\nmsg.payload = \"report\";\nmsg.jobopts = { jobId: \"delayed-report-2\", delay: 600000, removeOnComplete: true };\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 680,
+    "wires": [["cmd-delayed-jobs"]]
+  },
+  {
+    "id": "inject-debounce-add",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "debounce: add job (5 minute delay)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "300000",
+    "payloadType": "num",
+    "x": 190,
+    "y": 1110,
+    "wires": [["fn-debounce-add"]]
+  },
+  {
+    "id": "inject-debounce-again",
+    "type": "inject",
+    "z": "flow-delayed-jobs",
+    "name": "debounce: add again (10 minute delay)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "600000",
+    "payloadType": "num",
+    "x": 190,
+    "y": 1170,
+    "wires": [["fn-debounce-add"]]
+  },
+  {
+    "id": "fn-debounce-add",
+    "type": "function",
+    "z": "flow-delayed-jobs",
+    "name": "debounce add with reschedule",
+    "func": "msg.cmd = \"add\";\nmsg.jobName = \"debounce-report\";\nmsg.jobData = { customerId: \"customer-42\" };\nmsg.jobopts = {\n  delay: msg.payload,\n  deduplication: { id: \"customer-42-report\", reschedule: true },\n};\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 1140,
+    "wires": [["cmd-delayed-jobs"]]
+  }
+]
