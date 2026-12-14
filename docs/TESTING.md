@@ -12,6 +12,8 @@ There are three tiers.
 
 `npm run test:ci` and `npm run test:full` both call `scripts/run-tier.js`. CI runs `test:ci`. There are no scheduled CI jobs.
 
+Run `npm run profile` before a release. It profiles `bull-queue.js` and `lib/` on both backends and prints the top CPU and allocation items. It is local only and is not part of a tier.
+
 A tier fails in three cases besides a failing test:
 
 - **Manifest.** `test/required-cases.json` lists the live test names each tier must pass. A skipped case is a failure, and so is a missing case. This is how "Docker is not available" fails a tier: the live tests would skip. The Docker matrix is checked per deployment.

@@ -252,6 +252,8 @@ function withFlowJobDefaults(flow, flowOptions, defaultJobOptions) {
   // Already a fresh copy, so later queues are assigned into it rather than
   // re-spreading the whole map per queue name.
   const queuesOptions = { ...options.queuesOptions };
+  // The merge is idempotent, so one pass per queue name gives the same result.
+  const merged = new Set();
   const pending = [flow];
 
   while (pending.length > 0) {
@@ -259,9 +261,11 @@ function withFlowJobDefaults(flow, flowOptions, defaultJobOptions) {
     if (!job || typeof job !== "object") {
       continue;
     }
-    if (typeof job.queueName === "string" && job.queueName) {
-      const queueOptions = queuesOptions[job.queueName] || {};
-      queuesOptions[job.queueName] = {
+    const queueName = job.queueName;
+    if (typeof queueName === "string" && queueName && !merged.has(queueName)) {
+      merged.add(queueName);
+      const queueOptions = queuesOptions[queueName] || {};
+      queuesOptions[queueName] = {
         ...queueOptions,
         defaultJobOptions: {
           ...defaultJobOptions,

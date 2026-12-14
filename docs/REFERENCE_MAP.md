@@ -35,6 +35,7 @@
 - `test/integration-standalone.test.js`: opt-in local Redis/PostgreSQL flows on the real Node-RED child-process harness (one child per backend), standing command/action coverage, schedulers, delayed jobs, events, and flow producer jobs.
 - `test/integration-deployment.test.js`: opt-in external Redis/PostgreSQL deployment flow test used by Docker and MemoryDB, on the real Node-RED child-process harness with the telemetry recorder preloaded.
 - `test/helpers/otel-recorder.js`: `--require` preload for a Node-RED child; registers recording tracer and meter providers and writes each span and metric point as an `otel:` stdout line.
+- `test/flow-defaults.test.js`: the `bullmq flow` retention defaults: one copy per queue, and caller-set values win.
 - `test/integration-harness.test.js`: opt-in tracer on the real Node-RED child-process harness: the manual acknowledgement flow on both backends.
 - `test/helpers/stores.js`: local Redis/PostgreSQL integration fixtures and backend adapters.
 - `test/helpers/node-red.js`: starts a real Node-RED child process; deploys flows through the admin API and records debug, status and deploy events from `/comms`, and logs from the child's stdout and stderr.
@@ -48,6 +49,7 @@
 
 - `scripts/run-tier.js`: the `test:ci` and `test:full` tier runner: stages, runtime coverage with c8, the manifest check.
 - `scripts/check-editor-coverage.js`: reports coverage of the six script bodies in `bull-queue.html`; fails if the report or a body is missing.
+- `scripts/profile.js`: local CPU and memory profile of a real Node-RED flow on Redis and PostgreSQL (`npm run profile`); not in CI.
 - `scripts/complexity-inventory.js`: lists every shipped function; `--check` fails when `docs/COMPLEXITY.md` has a missing or extra row.
 - `docs/COMPLEXITY.md`: time and space cost of every shipped function, with the decisions for the first candidates.
 - `scripts/run-deployment-tests.js`: Docker and optional MemoryDB deployment runner. Writes per-deployment results to `BULLMQ_DEPLOYMENT_RESULTS` when set.
