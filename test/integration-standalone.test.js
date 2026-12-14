@@ -607,15 +607,15 @@ const REJECTED_COMMANDS = [
     },
     /repeat\.pattern and repeat\.tz/,
   ],
-  ...Object.entries({
-    count: "getJobSchedulersCount",
-    getRepeatableJobs: "getJobSchedulers",
-    getRepeatableJobByKey: "getJobScheduler",
-    removeRepeatableByKey: "removeJobScheduler",
-  }).map(([cmd, replacement]) => [
+  ...[
+    "count",
+    "getRepeatableJobs",
+    "getRepeatableJobByKey",
+    "removeRepeatableByKey",
+  ].map((cmd) => [
     `removed command ${cmd}`,
     { cmd },
-    new RegExp(`${cmd}.*${replacement}`),
+    new RegExp(`Unsupported bullmq cmd: ${cmd}$`),
   ]),
   [
     "msg.command",

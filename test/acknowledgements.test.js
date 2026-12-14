@@ -249,7 +249,7 @@ test("a completion that lands before a late abort wins the race", async () => {
   assert.equal(await waiter, "done-first");
 });
 
-// --- "bullmq job" cancelJob and the lock token, wired through bull-queue.js ---
+// --- "bullmq job" cancelJob, the lock token and terminal-action output, wired through bull-queue.js ---
 // Everything else the bullmq job node does is covered live (test/integration-standalone.test.js).
 
 // A worker whose cancelJob finds no cancellable processor.
@@ -287,7 +287,7 @@ function setupHarness() {
       processor = p;
       return worker;
     },
-    getQueue: () => ({}),
+    getQueue: () => ({ async rateLimit() {} }),
     async releaseResource() {},
     deregister(node, done) {
       done();
@@ -317,9 +317,10 @@ function setupHarness() {
     return { ackId: sent.at(-1).bull.ackId, resultPromise };
   }
 
-  // Resolves when the bullmq job node calls its `done` callback.
+  // Resolves when the bullmq job node calls its `done` callback. Captures both send paths.
   function dispatch(msg) {
     const outputs = [];
+    jobNode.send = (m) => outputs.push(m);
     const { promise, resolve } = Promise.withResolvers();
     jobNode.emit(
       "input",
@@ -347,6 +348,22 @@ test("cancelJob treats a false result from BullMQ as an error and keeps the ackn
 
   await harness.dispatch({ cmd: "complete", bull: { ackId }, payload: "done" });
   assert.equal(await resultPromise, "done");
+});
+
+// K2: the live job-action test checks store effects only, so it cannot prove that a terminal action sends nothing.
+test("fail, failUnrecoverable and rateLimit finish without an output message", async () => {
+  for (const cmd of ["fail", "failUnrecoverable", "rateLimit"]) {
+    const harness = setupHarness();
+    const { ackId, resultPromise } = harness.runJob("job-1");
+    const result = await harness.dispatch({
+      cmd,
+      bull: { ackId },
+      payload: "x",
+    });
+    await assert.rejects(resultPromise);
+    assert.equal(result.outputs.length, 0, `${cmd} sent a message`);
+    assert.equal(result.doneErr, undefined, `${cmd} reported an error`);
+  }
 });
 
 // K2: the live lock token is not readable from both stores, so a known token proves it is

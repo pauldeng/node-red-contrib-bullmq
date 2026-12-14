@@ -1273,7 +1273,9 @@ liveTest(
       "utf8",
     );
     const block = docs
-      .match(/run it there with `node`:\n\n {3}```js\n([\s\S]*?)\n {3}```/)[1]
+      .match(
+        /[Rr]un it there with `node`:\n\n {3}```js\n([\s\S]*?)\n {3}```/,
+      )[1]
       .replace(/^ {3}/gm, "");
     const script = block
       .replace(/^ *\/\/ Keep this block[\s\S]*?^ *\},\n/m, "")

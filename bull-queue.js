@@ -29,6 +29,7 @@ const {
   buildBullMQOptions,
   buildRedisDescriptor,
   createRedisConnection,
+  isPresent,
   normalizeQueueConfig,
 } = require("./lib/connections");
 const { serializeFlowJob, serializeJob } = require("./lib/serialization");
@@ -209,16 +210,39 @@ async function closeResourcePair(owner, connection) {
   }
 }
 
-function nodeSend(node, send, msg) {
-  (send || node.send).call(node, msg);
+// The guard shared by the nodes that need a config node. Returns the config
+// node, or undefined after reporting it missing.
+function requireQueueNode(RED, node) {
+  const configNode = RED.nodes.getNode(node.queue);
+  if (!configNode) {
+    node.status({ fill: "red", shape: "ring", text: "missing queue" });
+    node.error("Missing bullmq-queue-server config node");
+  }
+  return configNode;
 }
 
-function nodeDone(node, done, err, msg) {
-  if (done) {
-    done(err);
-  } else if (err) {
-    node.error(err, msg);
-  }
+// Shared startup block of the events and flow nodes: route resource errors,
+// then return the function that waits for readiness and mirrors it in the
+// node status. Callers attach their own listeners between the two calls.
+function watchResourceReadiness(node, resource) {
+  const startupFailureOwner =
+    node.bullConn.config.backend === "postgres" ? node.bullConn : undefined;
+  const markReady = attachErrorListener(resource, node, startupFailureOwner);
+  return async function updateReadyStatus() {
+    try {
+      setConnecting(node);
+      await resource.waitUntilReady();
+      markReady();
+      setConnected(node);
+    } catch (err) {
+      setDisconnected(node);
+      if (startupFailureOwner) {
+        startupFailureOwner.reportBackendFailure(err);
+      } else {
+        node.error(err);
+      }
+    }
+  };
 }
 
 // FlowProducer.addBulk(flows) accepts no options argument, so the queuesOptions
@@ -279,10 +303,6 @@ function withFlowJobDefaults(flow, flowOptions, defaultJobOptions) {
   }
 
   return { ...options, queuesOptions };
-}
-
-function isPresent(value) {
-  return value !== undefined && value !== null && value !== "";
 }
 
 function parsePositiveInteger(value, defaultValue, field = "Value") {
@@ -705,11 +725,9 @@ module.exports = function registerBullMQNodes(RED) {
     RED.nodes.createNode(this, n);
     const node = this;
     node.queue = n.queue;
-    node.bullConn = RED.nodes.getNode(node.queue);
+    node.bullConn = requireQueueNode(RED, node);
 
     if (!node.bullConn) {
-      node.status({ fill: "red", shape: "ring", text: "missing queue" });
-      node.error("Missing bullmq-queue-server config node");
       return;
     }
 
@@ -748,10 +766,10 @@ module.exports = function registerBullMQNodes(RED) {
         }
         const result = await dispatchCommand(queue, msg);
         msg.payload = result;
-        nodeSend(node, send, msg);
-        nodeDone(node, done);
+        send(msg);
+        done();
       } catch (err) {
-        nodeDone(node, done, err, msg);
+        done(err);
       }
     });
 
@@ -765,12 +783,10 @@ module.exports = function registerBullMQNodes(RED) {
     RED.nodes.createNode(this, n);
     const node = this;
     node.queue = n.queue;
-    node.bullQueue = RED.nodes.getNode(node.queue);
+    node.bullQueue = requireQueueNode(RED, node);
     node.completionMode = n.completionMode || "immediate";
 
     if (!node.bullQueue) {
-      node.status({ fill: "red", shape: "ring", text: "missing queue" });
-      node.error("Missing bullmq-queue-server config node");
       return;
     }
 
@@ -921,35 +937,35 @@ module.exports = function registerBullMQNodes(RED) {
               msg.progress !== undefined ? msg.progress : msg.payload
             );
             msg.payload = serializeJob(context.job);
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "removeDeduplicationKey":
             msg.payload = await context.job.removeDeduplicationKey();
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "getChildrenValues":
             msg.payload = await context.job.getChildrenValues();
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "getFailedChildrenValues":
             msg.payload = await context.job.getFailedChildrenValues();
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "removeUnprocessedChildren":
             msg.payload = await context.job.removeUnprocessedChildren();
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "complete": {
             const result = msg.result !== undefined ? msg.result : msg.payload;
             context.complete(result);
             msg.payload = result;
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           }
           case "fail": {
@@ -958,7 +974,7 @@ module.exports = function registerBullMQNodes(RED) {
                 ? msg.error
                 : new Error(String(msg.error || msg.payload));
             context.fail(error);
-            nodeDone(node, done);
+            done();
             return;
           }
           case "failUnrecoverable": {
@@ -966,13 +982,13 @@ module.exports = function registerBullMQNodes(RED) {
               msg.error || msg.payload || "Unrecoverable BullMQ job failure"
             );
             context.fail(new UnrecoverableError(errorText));
-            nodeDone(node, done);
+            done();
             return;
           }
           case "rateLimit":
             await context.queue.rateLimit(msg.duration);
             context.fail(Worker.RateLimitError());
-            nodeDone(node, done);
+            done();
             return;
           // Step/retry transitions. Each hands the job's lock token back to
           // BullMQ and then settles the acknowledgement with the error class
@@ -982,8 +998,8 @@ module.exports = function registerBullMQNodes(RED) {
             await context.job.moveToWait(context.token);
             context.fail(new WaitingError());
             msg.payload = true;
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           }
           case "moveToDelayed": {
@@ -996,8 +1012,8 @@ module.exports = function registerBullMQNodes(RED) {
             await context.job.moveToDelayed(Date.now() + delay, context.token);
             context.fail(new DelayedError());
             msg.payload = true;
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           }
           case "updateData":
@@ -1005,8 +1021,8 @@ module.exports = function registerBullMQNodes(RED) {
               Object.hasOwn(msg, "jobData") ? msg.jobData : msg.payload
             );
             msg.payload = serializeJob(context.job);
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           case "cancelJob": {
             const reason = msg.reason || "BullMQ job cancelled";
@@ -1017,23 +1033,23 @@ module.exports = function registerBullMQNodes(RED) {
               );
             }
             msg.payload = cancelled;
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           }
           case "cancelAllJobs": {
             const reason = msg.reason || "BullMQ job cancelled";
             context.worker.cancelAllJobs(reason);
             msg.payload = true;
-            nodeSend(node, send, msg);
-            nodeDone(node, done);
+            send(msg);
+            done();
             return;
           }
           default:
             throw new Error(`Unsupported bullmq job action: ${action}`);
         }
       } catch (err) {
-        nodeDone(node, done, err, msg);
+        done(err);
       }
     });
   }
@@ -1042,11 +1058,9 @@ module.exports = function registerBullMQNodes(RED) {
     RED.nodes.createNode(this, n);
     const node = this;
     node.queue = n.queue;
-    node.bullConn = RED.nodes.getNode(node.queue);
+    node.bullConn = requireQueueNode(RED, node);
 
     if (!node.bullConn) {
-      node.status({ fill: "red", shape: "ring", text: "missing queue" });
-      node.error("Missing bullmq-queue-server config node");
       return;
     }
 
@@ -1056,13 +1070,7 @@ module.exports = function registerBullMQNodes(RED) {
       setDisconnected(node);
       return;
     }
-    const eventsStartupFailureOwner =
-      node.bullConn.config.backend === "postgres" ? node.bullConn : undefined;
-    const markQueueEventsReady = attachErrorListener(
-      node.queueEvents,
-      node,
-      eventsStartupFailureOwner,
-    );
+    const updateReadyStatus = watchResourceReadiness(node, node.queueEvents);
     const events = parseEventFilter(n.events);
     for (const event of events) {
       node.queueEvents.on(event, (payload, eventId) => {
@@ -1076,21 +1084,6 @@ module.exports = function registerBullMQNodes(RED) {
           },
         });
       });
-    }
-    async function updateReadyStatus() {
-      try {
-        setConnecting(node);
-        await node.queueEvents.waitUntilReady();
-        markQueueEventsReady();
-        setConnected(node);
-      } catch (err) {
-        setDisconnected(node);
-        if (eventsStartupFailureOwner) {
-          eventsStartupFailureOwner.reportBackendFailure(err);
-        } else {
-          node.error(err);
-        }
-      }
     }
     updateReadyStatus();
 
@@ -1108,11 +1101,9 @@ module.exports = function registerBullMQNodes(RED) {
     RED.nodes.createNode(this, n);
     const node = this;
     node.queue = n.queue;
-    node.bullConn = RED.nodes.getNode(node.queue);
+    node.bullConn = requireQueueNode(RED, node);
 
     if (!node.bullConn) {
-      node.status({ fill: "red", shape: "ring", text: "missing queue" });
-      node.error("Missing bullmq-queue-server config node");
       return;
     }
 
@@ -1122,28 +1113,7 @@ module.exports = function registerBullMQNodes(RED) {
       setDisconnected(node);
       return;
     }
-    const flowStartupFailureOwner =
-      node.bullConn.config.backend === "postgres" ? node.bullConn : undefined;
-    const markFlowProducerReady = attachErrorListener(
-      node.flowProducer,
-      node,
-      flowStartupFailureOwner,
-    );
-    async function updateReadyStatus() {
-      try {
-        setConnecting(node);
-        await node.flowProducer.waitUntilReady();
-        markFlowProducerReady();
-        setConnected(node);
-      } catch (err) {
-        setDisconnected(node);
-        if (flowStartupFailureOwner) {
-          flowStartupFailureOwner.reportBackendFailure(err);
-        } else {
-          node.error(err);
-        }
-      }
-    }
+    const updateReadyStatus = watchResourceReadiness(node, node.flowProducer);
     updateReadyStatus();
 
     node.on("input", async function onInput(msg, send, done) {
@@ -1172,10 +1142,10 @@ module.exports = function registerBullMQNodes(RED) {
             )
           );
         }
-        nodeSend(node, send, msg);
-        nodeDone(node, done);
+        send(msg);
+        done();
       } catch (err) {
-        nodeDone(node, done, err, msg);
+        done(err);
       }
     });
 
