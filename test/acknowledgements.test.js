@@ -178,6 +178,11 @@ test("create returns unique ack ids", () => {
   const a = registry.create(context(), 0);
   const b = registry.create(context(), 0);
   assert.notEqual(a.ackId, b.ackId);
+  // An ack id is the only credential for a job's lock: it is a random UUID, not a guessable string.
+  assert.match(
+    a.ackId,
+    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
+  );
 });
 
 // K5: pure acknowledgement registry state machine.

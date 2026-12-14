@@ -48,6 +48,8 @@
 
 - `scripts/run-tier.js`: the `test:ci` and `test:full` tier runner: stages, runtime coverage with c8, the manifest check.
 - `scripts/check-editor-coverage.js`: reports coverage of the six script bodies in `bull-queue.html`; fails if the report or a body is missing.
+- `scripts/complexity-inventory.js`: lists every shipped function; `--check` fails when `docs/COMPLEXITY.md` has a missing or extra row.
+- `docs/COMPLEXITY.md`: time and space cost of every shipped function, with the decisions for the first candidates.
 - `scripts/run-deployment-tests.js`: Docker and optional MemoryDB deployment runner. Writes per-deployment results to `BULLMQ_DEPLOYMENT_RESULTS` when set.
 - `test/deployments/single-noauth/`: standalone Redis without auth.
 - `test/deployments/single-auth/`: standalone Redis with ACL auth.

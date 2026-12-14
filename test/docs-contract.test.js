@@ -658,3 +658,72 @@ test("maintained docs match current BullMQ runtime contracts", () => {
     assert.match(changelog, new RegExp(text, "i"));
   }
 });
+
+// K3: a contract on repository docs: every shipped function has one row in docs/COMPLEXITY.md.
+test("docs/COMPLEXITY.md has one row for each shipped function", () => {
+  const { execFileSync } = require("node:child_process");
+  const output = execFileSync(
+    process.execPath,
+    ["scripts/complexity-inventory.js", "--check"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.match(output, /^\d+ rows match/);
+});
+
+test("the complexity check rejects a row with an empty time, space, result or calls cell", () => {
+  const { spawnSync } = require("node:child_process");
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "complexity-"));
+  try {
+    const copy = path.join(dir, "COMPLEXITY.md");
+    // Blank the time, aux space, result space and calls cells of the first row.
+    const lines = read("docs/COMPLEXITY.md").split("\n");
+    const at = lines.findIndex((line) => /^\| `[^`]+`\s*\|/.test(line));
+    const cells = lines[at].split("|");
+    for (let i = 2; i <= 5; i += 1) cells[i] = "  ";
+    lines[at] = cells.join("|");
+    fs.writeFileSync(copy, lines.join("\n"));
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/complexity-inventory.js", "--check", copy],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /empty time, space, result or calls cell: \S+/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the complexity check ignores fenced rows and finds spaced duplicates", () => {
+  const { spawnSync } = require("node:child_process");
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "complexity-"));
+  const check = (lines) => {
+    const copy = path.join(dir, "COMPLEXITY.md");
+    fs.writeFileSync(copy, lines.join("\n"));
+    return spawnSync(
+      process.execPath,
+      ["scripts/complexity-inventory.js", "--check", copy],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+  };
+  try {
+    const lines = read("docs/COMPLEXITY.md").split("\n");
+    const at = lines.findIndex((line) => /^\| `[^`]+`\s*\|/.test(line));
+    const key = /^\| `([^`]+)`/.exec(lines[at])[1];
+    // A required row inside a fenced block does not count: the row is missing.
+    const fenced = [...lines];
+    fenced.splice(at, 1, "```", lines[at], "```");
+    const missing = check(fenced);
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.includes(`missing from table: ${key}`));
+    // A duplicate with a leading space and spaces in the key cell still counts.
+    const spaced = [...lines, lines[at].replace("| `", " |  ` ")];
+    const duplicate = check(spaced);
+    assert.equal(duplicate.status, 1);
+    assert.ok(duplicate.stderr.includes(`duplicated in table: ${key}`));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
