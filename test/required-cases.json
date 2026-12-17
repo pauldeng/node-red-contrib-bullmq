@@ -53,6 +53,7 @@
     "redis: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
     "postgres: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
     "redis: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
+    "redis: a queue name that BullMQ rejects leaves no connection open",
     "postgres: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
     "redis: queue, worker, events and flow owners each hold their own connections until the flow is removed",
     "postgres: queue, worker, events and flow owners each hold their own connections until the flow is removed",

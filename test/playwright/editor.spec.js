@@ -1477,6 +1477,24 @@ test("@smoke the worker accepts positive whole numbers and a complete limiter pa
       valid,
     ]);
   }
+  // A Node.js timer longer than 2147483647 ms fires after 1 ms.
+  for (const [value, valid] of [
+    ["0", true],
+    ["2147483647", true],
+    ["2147483648", false],
+  ]) {
+    cases.push([
+      `ackTimeout ${value}`,
+      worker({ completionMode: "manual", ackTimeout: value }),
+      valid,
+    ]);
+  }
+  // Immediate mode ignores the timeout.
+  cases.push([
+    "ackTimeout 2147483648 in immediate mode",
+    worker({ ackTimeout: "2147483648" }),
+    true,
+  ]);
   const results = await importedNodeValidity(
     page,
     cases.map(([, node]) => node),

@@ -99,7 +99,7 @@ Step and retry transitions. Each transition returns the lock token of the job to
 - `moveToWait`: adds the job to the queue again so that a worker can take it. This is the BullMQ manual-retry pattern.
 - `moveToDelayed`: delays the job by `msg.delay` milliseconds and runs it again later. This action needs `msg.delay`.
 
-In manual mode, if nothing settles an active job before the Ack Timeout, the current attempt fails. BullMQ delivers the job again only if it has attempts left (see `attempts` and Max Started Attempts). Make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled. BullMQ can start a stalled job again. Max Started Attempts stops a job that starts too many times.
+In manual mode, if nothing settles an active job before the Ack Timeout, the current attempt fails. The maximum Ack Timeout is 2147483647 ms (about 24.8 days). Use `0` for no limit. BullMQ delivers the job again only if it has attempts left (see `attempts` and Max Started Attempts). Make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled. BullMQ can start a stalled job again. Max Started Attempts stops a job that starts too many times.
 
 Send `moveToWait` to run the job again now. Send `moveToDelayed` with `msg.delay` to run it again later. Guide: [BullMQ stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs).
 

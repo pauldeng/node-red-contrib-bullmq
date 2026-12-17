@@ -160,6 +160,10 @@ test("bullmq run rejects invalid concurrency and limiter values", () => {
     [{ concurrency: "0" }, /Concurrency.*positive integer/i],
     [{ maxStartedAttempts: "0" }, /Max Started Attempts.*positive integer/i],
     [{ maxStartedAttempts: "1.5" }, /Max Started Attempts.*positive integer/i],
+    [
+      { completionMode: "manual", ackTimeout: "2147483648" },
+      /Ack Timeout.*2147483647/,
+    ],
   ];
   for (const [config, error] of cases) {
     assert.throws(() => constructRunNode(config), error);
