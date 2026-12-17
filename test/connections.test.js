@@ -188,7 +188,10 @@ test("sets Sentinel TLS independently of data TLS", () => {
     "producer",
   );
   assert.equal(Object.hasOwn(sentinelOnly.options, "tls"), false);
-  assert.equal(sentinelOnly.options.enableTLSForSentinelMode, true);
+  assert.equal(
+    Object.hasOwn(sentinelOnly.options, "enableTLSForSentinelMode"),
+    false,
+  );
   assert.deepEqual(sentinelOnly.options.sentinelTLS, {
     rejectUnauthorized: false,
     servername: "db.example.test",
@@ -209,8 +212,37 @@ test("sets Sentinel TLS independently of data TLS", () => {
     "producer",
   );
   assert.equal(typeof dataOnly.options.tls, "object");
-  assert.notEqual(dataOnly.options.enableTLSForSentinelMode, true);
+  // ioredis encrypts the master connection only when both are set.
+  assert.equal(dataOnly.options.enableTLSForSentinelMode, true);
   assert.equal(Object.hasOwn(dataOnly.options, "sentinelTLS"), false);
+});
+
+test("reads TLS verification with surrounding whitespace as the runtime value", () => {
+  for (const [value, expected] of [
+    ["true ", true],
+    [" TRUE", true],
+    ["   ", true],
+    [" false ", false],
+  ]) {
+    const config = normalizeQueueConfig({
+      name: "q",
+      tls: true,
+      tlsRejectUnauthorized: value,
+    });
+    assert.equal(config.tlsRejectUnauthorized, expected, JSON.stringify(value));
+  }
+});
+
+test("keeps endpoint text out of endpoint errors", () => {
+  for (const endpoint of [
+    "redis://user:MARKER@example.invalid:oops",
+    "redis://?password=MARKER",
+  ]) {
+    assert.throws(
+      () => parseEndpointList(endpoint),
+      (err) => !String(err.message).includes("MARKER"),
+    );
+  }
 });
 
 // K4: the exact parse of array-valued and multi-host lists; a live topology shows only that it connects.

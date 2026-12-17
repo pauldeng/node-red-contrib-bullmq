@@ -44,7 +44,7 @@ services:
       - -c
       - |
         cat > /tmp/sentinel.conf <<'EOF'
-        port 0
+        port 26396
         tls-port 26393
         bind 127.0.0.1
         protected-mode no

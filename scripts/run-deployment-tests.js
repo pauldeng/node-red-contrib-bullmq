@@ -301,6 +301,9 @@ async function waitForSentinelTls() {
 
 // The case that checks every package socket for RESP3 (test/integration-deployment.test.js).
 const RESP3_CASE = "redis deployment: every package socket negotiates RESP3";
+// The case that needs the plaintext Sentinel of the sentinel-tls deployment.
+const PLAIN_SENTINEL_CASE =
+  "sentinel deployment: data TLS with plaintext Sentinel discovery reaches the TLS-only master";
 
 function runExternalIntegration(env) {
   const tapFile = path.join(
@@ -336,6 +339,16 @@ function runExternalIntegration(env) {
       if (!passed && !unsupported) {
         throw new Error(
           `${env.BULLMQ_DEPLOYMENT_NAME}: the case "${RESP3_CASE}" did not pass`,
+        );
+      }
+    }
+    if (env.BULLMQ_PLAIN_SENTINEL) {
+      const tap = fs.readFileSync(tapFile, "utf8");
+      if (
+        !new RegExp(`^\\s*ok \\d+ - ${PLAIN_SENTINEL_CASE}\\s*$`, "m").test(tap)
+      ) {
+        throw new Error(
+          `${env.BULLMQ_DEPLOYMENT_NAME}: the case "${PLAIN_SENTINEL_CASE}" did not pass`,
         );
       }
     }
@@ -520,6 +533,8 @@ function buildDeployments() {
         BULLMQ_TLS: "true",
         BULLMQ_SENTINEL_TLS: "true",
         BULLMQ_TLS_REJECT_UNAUTHORIZED: "false",
+        // One Sentinel also listens without TLS: data TLS with plaintext discovery.
+        BULLMQ_PLAIN_SENTINEL: "127.0.0.1:26396",
       }),
       wait: waitForSentinelTls,
     },
