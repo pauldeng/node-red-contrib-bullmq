@@ -710,6 +710,8 @@ for (const [saved, expected] of [
   [undefined, true],
   [null, true],
   ["", true],
+  ["   ", true],
+  ["true ", true],
   ["${VERIFY_TLS}", "${VERIFY_TLS}"],
   ["$(VERIFY_TLS)", "$(VERIFY_TLS)"],
   ["$(VERIFY_TLS(prod))", "$(VERIFY_TLS(prod))"],

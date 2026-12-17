@@ -345,6 +345,9 @@
         // any truthy value as checked and any other as unchecked, so saving an
         // imported flow could silently turn TLS verification off.
         var runtimeBoolean = function(value, defaultValue) {
+          if (typeof value === "string") {
+            value = value.trim();
+          }
           if (value === undefined || value === null || value === "") {
             return defaultValue;
           }

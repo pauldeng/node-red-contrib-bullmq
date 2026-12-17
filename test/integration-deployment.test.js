@@ -457,6 +457,45 @@ async function packageSockets(client) {
   );
 }
 
+// The master accepts only TLS. With plaintext discovery, the data connection
+// must still use TLS, or the add below fails.
+test(
+  "sentinel deployment: data TLS with plaintext Sentinel discovery reaches the TLS-only master",
+  {
+    skip:
+      !enabled || !process.env.BULLMQ_PLAIN_SENTINEL
+        ? "needs the sentinel-tls deployment"
+        : false,
+    timeout: 60000,
+  },
+  async () => {
+    const name = queueName();
+    const $ = scope("plain-sentinel");
+    const nr = await startNodeRed();
+    try {
+      await nr.deploy(
+        flow(
+          {
+            ...externalQueueNode(name, $("queue")),
+            sentinels: process.env.BULLMQ_PLAIN_SENTINEL,
+            sentinelTls: false,
+            credentials: externalCredentials(),
+          },
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        ),
+      );
+      const added = await request(nr, $, "cmd", {
+        cmd: "add",
+        payload: "over TLS",
+        jobopts: { removeOnComplete: true },
+      });
+      assert.equal(added.payload.name, "default");
+    } finally {
+      await nr.stop();
+    }
+  },
+);
+
 test(
   "redis deployment: every package socket negotiates RESP3",
   {

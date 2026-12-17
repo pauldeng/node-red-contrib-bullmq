@@ -177,7 +177,7 @@ These are the executable fixtures:
 - `cluster-auth`: two-node Redis Cluster with ACL auth and BullMQ `{bull}` prefix coverage
 - `cluster-tls`: two-node Redis Cluster with TLS and BullMQ `{bull}` prefix coverage
 - `sentinel-auth`: Redis master, two replicas, and three Sentinels with data-node ACL auth
-- `sentinel-tls`: Redis master, two replicas, and three TLS-enabled Sentinels
+- `sentinel-tls`: Redis master, two replicas, and three TLS-enabled Sentinels. One Sentinel also listens without TLS on port 26396. A required case connects through it with data TLS on.
 - `postgres-plain`: PostgreSQL without TLS
 - `postgres-tls`: PostgreSQL with the Docker-only self-signed TLS fixture
 
