@@ -580,6 +580,98 @@ for (const adapter of ADAPTERS) {
   );
 }
 
+// Raw job data that is falsy reaches the flow as it is, not as {}.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "falsy job data reaches bullmq run unchanged",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("falsy");
+      await nr.deploy(
+        flow(
+          queueNode(adapter, store, $("queue"), "falsycasts"),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          {
+            id: $("run"),
+            type: "bullmq run",
+            queue: $("queue"),
+            completionMode: "immediate",
+            concurrency: 1,
+            wires: [[$("run-out")]],
+          },
+          debug($("run-out")),
+        ),
+      );
+      // BullMQ's PostgreSQL backend itself stores null job data as {}.
+      const values =
+        adapter.name === "redis" ? [false, 0, "", null] : [false, 0, ""];
+      for (const value of values) {
+        const after = nr.mark();
+        const [ran] = await Promise.all([
+          nr.waitFor("debug", (d) => d.id === $("run-out"), { after }),
+          request(nr, $, "cmd", { cmd: "add", jobData: value }),
+        ]);
+        assert.equal(ran.data.msg.payload, value, JSON.stringify(value));
+      }
+    },
+  );
+}
+
+// Job and scheduler ids are exact: " abc " and "abc" are two different ids.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "removeJob and removeJobScheduler use the exact id, spaces included",
+    {},
+    async ({ store, nr }) => {
+      const $ = scope("exactid");
+      await nr.deploy(
+        flow(
+          queueNode(adapter, store, $("queue"), "exactidcasts"),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        ),
+      );
+      for (const jobId of ["abc", " abc "]) {
+        await request(nr, $, "cmd", {
+          cmd: "add",
+          payload: jobId,
+          jobopts: { jobId, delay: 600000 },
+        });
+      }
+      await request(nr, $, "cmd", { cmd: "removeJob", jobId: " abc " });
+      assert.equal(
+        (await request(nr, $, "cmd", { cmd: "getJob", jobId: "abc" })).payload
+          ?.id,
+        "abc",
+      );
+      assert.equal(
+        (await request(nr, $, "cmd", { cmd: "getJob", jobId: " abc " })).payload
+          ?.id,
+        undefined,
+      );
+
+      for (const schedulerId of ["abc", " abc "]) {
+        await request(nr, $, "cmd", {
+          cmd: "upsertJobScheduler",
+          schedulerId,
+          repeat: { every: 600000 },
+          template: { name: "default", data: {} },
+        });
+      }
+      await request(nr, $, "cmd", {
+        cmd: "removeJobScheduler",
+        schedulerId: " abc ",
+      });
+      const left = await request(nr, $, "cmd", { cmd: "getJobSchedulers" });
+      assert.deepEqual(
+        left.payload.map((scheduler) => scheduler.key),
+        ["abc"],
+      );
+    },
+  );
+}
+
 // Each message below is invalid before any queue call. The Catch node reports the diagnostic,
 // and the store, read by the inspector Queue, stays empty.
 const REJECTED_COMMANDS = [
@@ -657,6 +749,11 @@ const REJECTED_COMMANDS = [
     /msg\.max and msg\.duration are required/,
   ],
   ["removeJob without jobId", { cmd: "removeJob" }, /msg\.jobId is required/],
+  [
+    "removeJob with a blank jobId",
+    { cmd: "removeJob", jobId: "   " },
+    /msg\.jobId is required/,
+  ],
   ["an unknown command", { cmd: "unknown" }, /Unsupported bullmq cmd/],
   [
     "an inherited property as command",
@@ -856,6 +953,57 @@ liveTest(
       server.close();
       await once(server, "close");
     }
+  },
+);
+
+// BullMQ emits "drained" with one argument, the stream id. It must arrive as msg.bull.eventId
+// like every other event, with no payload.
+liveTest(
+  REDIS_ADAPTER,
+  "the drained event carries its event id in msg.bull.eventId",
+  {},
+  async ({ store, nr }) => {
+    const $ = scope("drained");
+    await nr.deploy(
+      flow(
+        queueNode(REDIS_ADAPTER, store, $("queue"), "drainedcasts"),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        {
+          id: $("run"),
+          type: "bullmq run",
+          queue: $("queue"),
+          completionMode: "immediate",
+          concurrency: 1,
+          wires: [[]],
+        },
+        {
+          id: $("events"),
+          type: "bullmq events",
+          queue: $("queue"),
+          events: "waiting,drained",
+          wires: [[$("events-out")]],
+        },
+        debug($("events-out")),
+      ),
+    );
+    // A delayed probe job would keep BullMQ from emitting drained.
+    await proveEventsLive($, nr, {}, "waiting", {
+      observer: await REDIS_ADAPTER.eventsObserver(store),
+      queue: "drainedcasts",
+    });
+    const after = nr.mark();
+    const [drained] = await Promise.all([
+      nr.waitFor(
+        "debug",
+        (d) => d.id === $("events-out") && d.msg.topic === "drained",
+        { after },
+      ),
+      request(nr, $, "cmd", { cmd: "add", payload: "drain me" }),
+    ]);
+    const { bull, payload } = drained.data.msg;
+    assert.equal(typeof bull.eventId, "string");
+    assert.match(bull.eventId, /^\d+-\d+$/);
+    assert.deepEqual(payload, UNDEFINED);
   },
 );
 
@@ -4954,6 +5102,14 @@ for (const adapter of ADAPTERS) {
         await assert.rejects(
           request(nr, $, "cmd", {
             cmd: "upsertJobScheduler",
+            repeat: { every: 500 },
+          }),
+          /A scheduler id is required/,
+        );
+        await assert.rejects(
+          request(nr, $, "cmd", {
+            cmd: "upsertJobScheduler",
+            schedulerId: "   ",
             repeat: { every: 500 },
           }),
           /A scheduler id is required/,
