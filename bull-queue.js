@@ -229,14 +229,12 @@ function watchResourceReadiness(node, resource) {
   const startupFailureOwner =
     node.bullConn.config.backend === "postgres" ? node.bullConn : undefined;
   const markReady = attachErrorListener(resource, node, startupFailureOwner);
-  // Resolves to true once the resource is ready, false if its startup failed.
   return async function updateReadyStatus() {
     try {
       setConnecting(node);
       await resource.waitUntilReady();
       markReady();
       setConnected(node);
-      return true;
     } catch (err) {
       setDisconnected(node);
       if (startupFailureOwner) {
@@ -244,7 +242,6 @@ function watchResourceReadiness(node, resource) {
       } else {
         node.error(err);
       }
-      return false;
     }
   };
 }
@@ -1175,14 +1172,23 @@ module.exports = function registerBullMQNodes(RED) {
       setDisconnected(node);
       return;
     }
-    let ready = watchResourceReadiness(node, node.flowProducer)();
+    watchResourceReadiness(node, node.flowProducer)();
     let closing = false;
     // BullMQ keeps a failed PostgreSQL startup for the life of the producer.
     // After one, the next message builds a new producer.
     async function currentProducer() {
       const producer = node.flowProducer;
-      if ((await ready) || node.bullConn.config.backend !== "postgres") {
+      if (node.bullConn.config.backend !== "postgres") {
         return producer;
+      }
+      try {
+        // BullMQ caches the startup result: this gives the same answer again.
+        await producer?.waitUntilReady();
+        if (producer) {
+          return producer;
+        }
+      } catch {
+        // The startup failed and watchResourceReadiness reported it.
       }
       if (closing) {
         // Close already released the producer: build nothing it cannot release.
@@ -1193,9 +1199,9 @@ module.exports = function registerBullMQNodes(RED) {
         return node.flowProducer;
       }
       node.flowProducer = node.bullConn.createFlowProducer(node);
-      ready = node.flowProducer
-        ? watchResourceReadiness(node, node.flowProducer)()
-        : false;
+      if (node.flowProducer) {
+        watchResourceReadiness(node, node.flowProducer)();
+      }
       await node.bullConn.releaseResource(producer);
       if (!node.flowProducer) {
         throw new Error(
