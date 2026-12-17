@@ -54,6 +54,8 @@
     "postgres: bullmq cmd, events and flow show connecting then connected, and a cmd added by a partial redeploy shows connected at once",
     "redis: twelve bullmq cmd nodes share one producer connection and raise no listener warning",
     "redis: a queue name that BullMQ rejects leaves no connection open",
+    "redis: two actions on one acknowledgement: the second is rejected while the first is in flight",
+    "postgres: two actions on one acknowledgement: the second is rejected while the first is in flight",
     "redis: falsy job data reaches bullmq run unchanged",
     "postgres: falsy job data reaches bullmq run unchanged",
     "redis: removeJob and removeJobScheduler use the exact id, spaces included",
@@ -89,6 +91,7 @@
   ],
   "full": [
     "redis: scheduler endDate stops the series",
+    "redis: a lost job lock fails that job's acknowledgement and no other",
     "postgres: scheduler endDate stops the series",
     "redis: scheduler future startDate holds the first job",
     "postgres: scheduler future startDate holds the first job",

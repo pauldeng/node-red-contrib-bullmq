@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { EventEmitter, getEventListeners } = require("node:events");
+const { EventEmitter, getEventListeners, once } = require("node:events");
 const { setTimeout: sleep } = require("node:timers/promises");
 const test = require("node:test");
 
@@ -135,6 +135,54 @@ test("rejectByRunNode settles and drops every entry for that run node", async ()
 });
 
 // K2: the 5-minute default cannot be waited out live, so it is not forced there.
+// K5: a terminal transition claims the acknowledgement before it awaits the backend.
+test("a second action is rejected while a transition is in flight", async () => {
+  const registry = new AcknowledgementRegistry();
+  const { ackId, entry } = registry.create(context(), 0);
+  const gate = new EventEmitter();
+  const settled = assert.rejects(entry.wait(), /moved/);
+
+  const moving = entry.transition(() => once(gate, "go"), new Error("moved"));
+  assert.throws(() => registry.get(ackId), /already being settled/);
+  gate.emit("go");
+  await moving;
+  await settled;
+});
+
+// K5: a timeout during a transition settles at once, and a late backend failure changes nothing.
+test("a timeout during a transition keeps its failure", async () => {
+  const registry = new AcknowledgementRegistry();
+  // The real timer fires while the backend call is still pending.
+  const { ackId, entry } = registry.create(context(), 5);
+  const gate = Promise.withResolvers();
+  const settled = assert.rejects(entry.wait(), /timed out after 5ms/);
+
+  const moving = assert.rejects(
+    entry.transition(() => gate.promise, new Error("moved")),
+    /backend down/,
+  );
+  await settled;
+  gate.reject(new Error("backend down"));
+  await moving;
+  assert.throws(() => registry.get(ackId), /already-settled/);
+});
+
+// K5: a failed transition releases its claim, so the job can still be settled.
+test("a rejected transition releases the acknowledgement", async () => {
+  const registry = new AcknowledgementRegistry();
+  const { ackId, entry } = registry.create(context(), 0);
+  const settled = entry.wait();
+
+  await assert.rejects(
+    entry.transition(async () => {
+      throw new Error("backend down");
+    }, new Error("moved")),
+    /backend down/,
+  );
+  registry.get(ackId).complete("done");
+  assert.equal(await settled, "done");
+});
+
 test("parseAckTimeoutMs defaults empty, non-numeric, and negative values", () => {
   assert.equal(parseAckTimeoutMs(undefined), 300000);
   assert.equal(parseAckTimeoutMs(null), 300000);

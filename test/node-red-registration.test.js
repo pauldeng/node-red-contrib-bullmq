@@ -428,3 +428,63 @@ test("bullmq cmd reports a usable error when the queue could not be built", asyn
   // Not a bare "Cannot read properties of null (reading 'add')".
   assert.match(String(err), /queue is unavailable/i);
 });
+
+// Keep (K2): a backend call held open on purpose, which a live store cannot do for moveToWait and
+// rateLimit. While either awaits the backend, a second action on the same acknowledgement fails.
+for (const action of ["moveToWait", "rateLimit"]) {
+  test(`a second action is rejected while ${action} awaits the backend`, async () => {
+    const gate = Promise.withResolvers();
+    let processor;
+    const worker = new EventEmitter();
+    worker.close = async () => {};
+    worker.waitUntilReady = async () => {};
+    worker.run = async () => {};
+    const queue = { rateLimit: () => gate.promise };
+    const queueConfig = {
+      config: { queueName: "racecasts" },
+      register() {},
+      reportBackendFailure() {},
+      createWorker(p) {
+        processor = p;
+        return worker;
+      },
+      getQueue: () => queue,
+      async releaseResource() {},
+      deregister(node, done) {
+        done();
+      },
+    };
+    const RED = createRED({ getNode: () => queueConfig });
+    registerBullMQNodes(RED);
+    const run = {};
+    RED.registered.get("bullmq run").constructor.call(run, {
+      queue: "q",
+      completionMode: "manual",
+      ackTimeout: 0,
+    });
+    const sent = [];
+    run.send = (msg) => sent.push(msg);
+    const jobNode = (nodeAction) => {
+      const node = {};
+      RED.registered
+        .get("bullmq job")
+        .constructor.call(node, { action: nodeAction });
+      return node;
+    };
+
+    const job = {
+      id: "race",
+      name: "default",
+      data: {},
+      moveToWait: () => gate.promise,
+    };
+    const processing = assert.rejects(processor(job, "token"));
+    const [msg] = sent;
+    const first = emitInput(jobNode(action), { ...msg, duration: 1 });
+    const second = await emitInput(jobNode("complete"), { ...msg });
+    assert.match(second.message, /already being settled/);
+    gate.resolve();
+    assert.equal(await first, undefined);
+    await processing;
+  });
+}

@@ -31,6 +31,7 @@ const {
   scope,
   through,
 } = require("./helpers/live");
+const Redis = require("ioredis");
 const { runExitChild } = require("./helpers/exit-child");
 const { startNodeRed } = require("./helpers/node-red");
 const { ADAPTERS, REDIS_ADAPTER } = require("./helpers/stores");
@@ -205,6 +206,138 @@ function ackFlow(adapter, store, $, queueName, ackTimeout = 300000) {
     fence($("fence")),
   );
 }
+
+// Two bullmq job nodes get the same acknowledgement from one output: moveToDelayed first (it
+// awaits the backend), then complete. Only one of them may settle the job.
+for (const adapter of ADAPTERS) {
+  liveTest(
+    adapter,
+    "two actions on one acknowledgement: the second is rejected while the first is in flight",
+    { timeout: 60000 },
+    async ({ store, nr }) => {
+      const $ = scope("ackrace");
+      const queueName = "ackracecasts";
+      const inspector = adapter.inspectorQueue(queueName, store);
+      inspector.on("error", () => {});
+      try {
+        await nr.deploy(
+          flow(
+            // ackFlow is a complete flow: drop its tab, flow() adds one.
+            ackFlow(adapter, store, $, queueName).filter(
+              (n) => n.type !== "tab",
+            ),
+            httpIn($("race-in"), [$("race-delay"), $("race-complete")]),
+            {
+              id: $("race-delay"),
+              type: "bullmq job",
+              action: "moveToDelayed",
+              wires: [[$("race-out")]],
+            },
+            {
+              id: $("race-complete"),
+              type: "bullmq job",
+              action: "complete",
+              wires: [[$("race-out")]],
+            },
+            debug($("race-out")),
+            catchNode(
+              $("race-catch"),
+              [$("race-delay"), $("race-complete")],
+              [$("race-err")],
+            ),
+            debug($("race-err")),
+          ),
+        );
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await adapter.eventsObserver(store),
+          queue: queueName,
+        });
+        const ack = ackHelpers(nr, $, inspector);
+        const active = await ack.activate("race");
+        const after = nr.mark();
+        const [settled, rejected] = await Promise.all([
+          nr.waitFor("debug", (d) => d.id === $("race-out"), { after }),
+          nr.waitFor("debug", (d) => d.id === $("race-err"), { after }),
+          nr.send($("race-in"), { ...active, delay: 600000 }),
+        ]);
+        assert.equal(settled.data.msg.payload, true, "moveToDelayed settled");
+        assert.match(rejected.data.msg.error.message, /already being settled/);
+        assert.equal(await ack.state("race"), "delayed");
+      } finally {
+        await inspector.close();
+      }
+    },
+  );
+}
+
+// A lost job lock fails the acknowledgement of that worker only: a job with the same id on
+// another queue keeps its own. The lock is deleted in Redis; BullMQ notices at its next renewal
+// (half the 30 s lock duration).
+fullTest(
+  REDIS_ADAPTER,
+  "a lost job lock fails that job's acknowledgement and no other",
+  { timeout: 90000 },
+  async ({ store, nr }) => {
+    const $a = scope("locka");
+    const $b = scope("lockb");
+    const inspectorA = REDIS_ADAPTER.inspectorQueue("lockacasts", store);
+    const inspectorB = REDIS_ADAPTER.inspectorQueue("lockbcasts", store);
+    inspectorA.on("error", () => {});
+    inspectorB.on("error", () => {});
+    const redis = new Redis({ host: "127.0.0.1", port: store.port });
+    try {
+      await nr.deploy(
+        flow(
+          // Each ackFlow is a complete flow: drop its tab, flow() adds one.
+          ...[
+            ackFlow(REDIS_ADAPTER, store, $a, "lockacasts"),
+            ackFlow(REDIS_ADAPTER, store, $b, "lockbcasts"),
+          ].map((nodes) => nodes.filter((n) => n.type !== "tab")),
+        ),
+      );
+      for (const [$, queue] of [
+        [$a, "lockacasts"],
+        [$b, "lockbcasts"],
+      ]) {
+        await proveEventsLive($, nr, { delay: 600000 }, "delayed", {
+          observer: await REDIS_ADAPTER.eventsObserver(store),
+          queue,
+        });
+      }
+      const ackA = ackHelpers(nr, $a, inspectorA);
+      const ackB = ackHelpers(nr, $b, inspectorB);
+      const activeA = await ackA.activate("same");
+      const activeB = await ackB.activate("same");
+
+      // BullMQ emits lockRenewalFailed, then this error, in the same tick. The job is no longer
+      // this worker's, so BullMQ cannot move it to failed: no failed event follows.
+      const lost = nr.waitFor(
+        "log",
+        (line) =>
+          line.includes(`[bullmq run:${$a("run")}]`) &&
+          line.includes("could not renew lock for job same"),
+        { ms: 40000, after: nr.mark() },
+      );
+      assert.equal(await redis.del("bull:lockacasts:same:lock"), 1);
+      await lost;
+
+      await assert.rejects(
+        ackA.act(activeA, "updateData", { jobData: "stale" }),
+        /stale, or already-settled/,
+      );
+      await assert.rejects(
+        ackA.act(activeA, "complete"),
+        /stale, or already-settled/,
+      );
+      assert.notEqual((await inspectorA.getJob("same")).data, "stale");
+      await ackB.complete(activeB, "same");
+    } finally {
+      redis.disconnect();
+      await inspectorA.close();
+      await inspectorB.close();
+    }
+  },
+);
 
 // Large, so a retrying job stays delayed until the test promotes it.
 const BACKOFF_MS = 60000;
