@@ -488,3 +488,99 @@ for (const action of ["moveToWait", "rateLimit"]) {
     await processing;
   });
 }
+
+// Keep (K2): a startup that fails only after the node began closing, an order a live store cannot
+// force. The message waiting on it must not build a producer that the close already missed.
+test("bullmq flow builds no producer after its close began", async () => {
+  const gate = Promise.withResolvers();
+  const built = [];
+  const released = [];
+  const queueConfig = {
+    config: { queueName: "flowcasts", backend: "postgres" },
+    register() {},
+    reportBackendFailure() {},
+    createFlowProducer() {
+      const producer = new EventEmitter();
+      producer.waitUntilReady = () => gate.promise;
+      built.push(producer);
+      return producer;
+    },
+    async releaseResource(producer) {
+      released.push(producer);
+    },
+    deregister(node, done) {
+      done();
+    },
+  };
+  const RED = createRED({ getNode: () => queueConfig });
+  registerBullMQNodes(RED);
+  const node = {};
+  RED.registered.get("bullmq flow").constructor.call(node, { queue: "q" });
+
+  const input = emitInput(node, {
+    payload: { name: "parent", queueName: "flowcasts", data: {} },
+  });
+  const { promise: closed, resolve } = Promise.withResolvers();
+  node.emit("close", true, resolve);
+  await closed;
+  gate.reject(new Error("connect ECONNREFUSED"));
+  assert.match((await input).message, /closing/);
+  assert.equal(built.length, 1);
+  assert.deepEqual(released, built);
+});
+
+// Keep (K2): two messages wait on one failed startup at the same moment. Only one replacement
+// producer may be built; the other message uses it.
+test("bullmq flow builds one replacement producer for concurrent messages", async () => {
+  const failed = Promise.withResolvers();
+  const built = [];
+  const queueConfig = {
+    config: { queueName: "flowcasts", backend: "postgres" },
+    register() {},
+    reportBackendFailure() {},
+    createFlowProducer() {
+      const producer = new EventEmitter();
+      producer.waitUntilReady =
+        built.length === 0 ? () => failed.promise : async () => {};
+      producer.add = async (tree) => ({ job: { id: "1", name: tree.name } });
+      built.push(producer);
+      return producer;
+    },
+    async releaseResource() {},
+    deregister(node, done) {
+      done();
+    },
+  };
+  const RED = createRED({ getNode: () => queueConfig });
+  registerBullMQNodes(RED);
+  const node = {};
+  RED.registered.get("bullmq flow").constructor.call(node, { queue: "q" });
+  const tree = { name: "parent", queueName: "flowcasts", data: {} };
+  const inputs = [
+    emitInput(node, { payload: tree }),
+    emitInput(node, { payload: tree }),
+  ];
+  failed.reject(new Error("connect ECONNREFUSED"));
+  assert.deepEqual(await Promise.all(inputs), [undefined, undefined]);
+  assert.equal(built.length, 2);
+});
+
+// Keep (K2): a retired backend that emits close or error after its replacement connected, an
+// order a live store cannot force. The shared status stays connected.
+test("a retired backend cannot overwrite the status of its replacement", () => {
+  const RED = createRED();
+  registerBullMQNodes(RED);
+  const Server = RED.registered.get("bullmq-queue-server").constructor;
+  const node = {};
+  Server.call(node, { name: "retiredcasts" });
+  const retired = new EventEmitter();
+  retired.waitUntilReady = () => Promise.withResolvers().promise;
+  const replacement = new EventEmitter();
+  replacement.waitUntilReady = () => Promise.withResolvers().promise;
+  node.watchBackend(retired);
+  node.watchBackend(replacement);
+  replacement.emit("ready");
+  retired.emit("close");
+  retired.emit("error", new Error("late"));
+  assert.equal(node.backendStatus, "connected");
+});

@@ -91,6 +91,7 @@
   ],
   "full": [
     "redis: scheduler endDate stops the series",
+    "PostgreSQL backend: bullmq cmd and bullmq flow recover when the database starts after the deploy",
     "redis: a lost job lock fails that job's acknowledgement and no other",
     "postgres: scheduler endDate stops the series",
     "redis: scheduler future startDate holds the first job",

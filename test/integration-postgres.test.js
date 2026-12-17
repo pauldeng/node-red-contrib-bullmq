@@ -10,6 +10,7 @@
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { promisify } = require("node:util");
@@ -1355,5 +1356,98 @@ liveTest(
       /is at migration 0004_relay/,
     );
     await pool.end();
+  },
+);
+
+// Node-RED deploys before PostgreSQL accepts connections: the producers' startup check fails.
+// Once the database is reachable, the next bullmq cmd and bullmq flow messages must work
+// without a redeploy. A TCP forwarder on a fixed port stands in for the database: closed first,
+// then forwarding to the real one.
+liveTest(
+  "PostgreSQL",
+  "PostgreSQL backend: bullmq cmd and bullmq flow recover when the database starts after the deploy",
+  { skip: skipReason, timeout: 90000 },
+  async ({ store: shared, nr }) => {
+    const store = await freshStore(shared, "latestart");
+    const $ = scope("latestart");
+    const sockets = new Set();
+    const forwarder = net.createServer((client) => {
+      const server = net.connect(store.port, "127.0.0.1");
+      for (const socket of [client, server]) {
+        sockets.add(socket);
+        socket.on("error", () => {});
+        socket.on("close", () => sockets.delete(socket));
+      }
+      client.pipe(server).pipe(client);
+    });
+    // A free port, closed again: connections to it are refused until the forwarder listens.
+    forwarder.listen(0, "127.0.0.1");
+    await once(forwarder, "listening");
+    const { port } = forwarder.address();
+    forwarder.close();
+    await once(forwarder, "close");
+    try {
+      await nr.deploy(
+        flow(
+          queueNode({ ...store, port }, $("queue"), "latestartcasts"),
+          through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+          through($, "flow", { type: "bullmq flow", queue: $("queue") }),
+          fence($("fence")),
+        ),
+      );
+      const tree = { name: "parent", queueName: "latestartcasts", data: {} };
+      // Two failed attempts each: the first is the deploy-time startup, the next a rebuilt one.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(
+          request(nr, $, "cmd", { cmd: "getJobCounts" }),
+          /ECONNREFUSED/,
+        );
+        await assert.rejects(
+          request(nr, $, "flow", { payload: tree }),
+          /ECONNREFUSED/,
+        );
+      }
+
+      forwarder.listen(port, "127.0.0.1");
+      await once(forwarder, "listening");
+      const recovering = nr.mark();
+      // addBulk and add arrive together: both wait for one rebuilt producer.
+      const [bulk, flowed, added] = await Promise.all([
+        request(nr, $, "flow", { payload: [tree] }, 30000),
+        request(nr, $, "flow", { payload: tree }, 30000),
+        request(
+          nr,
+          $,
+          "cmd",
+          { cmd: "add", payload: "after the start" },
+          30000,
+        ),
+      ]);
+      assert.equal(bulk.payload.length, 1);
+      assert.equal(flowed.payload.job.name, "parent");
+      assert.equal(added.payload.name, "default");
+      // The cmd node went from disconnected through connecting to connected, and the retired
+      // queue's close did not paint it disconnected again.
+      const settled = await logFence(nr, $("fence"));
+      const texts = nr
+        .history(recovering, settled)
+        .filter((rec) => rec.kind === "status" && rec.id === $("cmd"))
+        .map((rec) => rec.data.text);
+      assert.ok(texts.includes("connecting"), JSON.stringify(texts));
+      assert.deepEqual(lastStatus(nr, $("cmd"), recovering, settled), {
+        fill: "green",
+        shape: "dot",
+        text: "connected",
+      });
+    } finally {
+      await nr.deploy(flow());
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      if (forwarder.listening) {
+        forwarder.close();
+        await once(forwarder, "close");
+      }
+    }
   },
 );
