@@ -229,12 +229,14 @@ function watchResourceReadiness(node, resource) {
   const startupFailureOwner =
     node.bullConn.config.backend === "postgres" ? node.bullConn : undefined;
   const markReady = attachErrorListener(resource, node, startupFailureOwner);
+  // Resolves to true once the resource is ready, false if its startup failed.
   return async function updateReadyStatus() {
     try {
       setConnecting(node);
       await resource.waitUntilReady();
       markReady();
       setConnected(node);
+      return true;
     } catch (err) {
       setDisconnected(node);
       if (startupFailureOwner) {
@@ -242,6 +244,7 @@ function watchResourceReadiness(node, resource) {
       } else {
         node.error(err);
       }
+      return false;
     }
   };
 }
@@ -599,6 +602,10 @@ module.exports = function registerBullMQNodes(RED) {
         }
         node.queue = resource;
         node.producerConnection = connection || null;
+        // A rebuilt queue (see watchBackend) starts from "connecting" again.
+        if (node.backendStatus === "disconnected") {
+          publishBackendStatus("connecting");
+        }
         node.watchBackend(node.queue.getBackend());
         attachErrorListener(node.queue, node);
       }
@@ -624,9 +631,18 @@ module.exports = function registerBullMQNodes(RED) {
     }
 
     node.watchBackend = function watchBackend(backend) {
-      backend.on("ready", () => publishBackendStatus("connected"));
-      backend.on("error", () => publishBackendStatus("disconnected"));
-      backend.on("close", () => publishBackendStatus("disconnected"));
+      // A retired queue's backend must not overwrite its replacement's status.
+      node.watchedBackend = backend;
+      const current = () => node.watchedBackend === backend;
+      backend.on("ready", () => current() && publishBackendStatus("connected"));
+      backend.on(
+        "error",
+        () => current() && publishBackendStatus("disconnected"),
+      );
+      backend.on(
+        "close",
+        () => current() && publishBackendStatus("disconnected"),
+      );
       // Seed the first observation once, for the whole config node. An async
       // IIFE rather than a promise chain (forbidden in this file) so it never
       // blocks deploy, and it must not overwrite a live event that already
@@ -634,7 +650,7 @@ module.exports = function registerBullMQNodes(RED) {
       (async () => {
         try {
           await backend.waitUntilReady();
-          if (node.backendStatus === "connecting") {
+          if (current() && node.backendStatus === "connecting") {
             publishBackendStatus("connected");
           }
         } catch (err) {
@@ -648,9 +664,24 @@ module.exports = function registerBullMQNodes(RED) {
           // waitUntilReady() rejection through node.reportBackendFailure too,
           // so the same failure seen from more than one resource still lands
           // as one report.
+          if (!current()) {
+            return;
+          }
           if (node.backendStatus === "connecting") {
             publishBackendStatus("disconnected");
             node.reportBackendFailure(err);
+          }
+          // BullMQ keeps a failed PostgreSQL startup for the life of the
+          // queue. Retire it, so the next getQueue() builds a new one.
+          if (node.config.backend === "postgres") {
+            const failed = node.queue;
+            node.queue = null;
+            node.producerConnection = null;
+            try {
+              await node.releaseResource(failed);
+            } catch (closeErr) {
+              node.error(closeErr);
+            }
           }
         }
       })();
@@ -1144,8 +1175,35 @@ module.exports = function registerBullMQNodes(RED) {
       setDisconnected(node);
       return;
     }
-    const updateReadyStatus = watchResourceReadiness(node, node.flowProducer);
-    updateReadyStatus();
+    let ready = watchResourceReadiness(node, node.flowProducer)();
+    let closing = false;
+    // BullMQ keeps a failed PostgreSQL startup for the life of the producer.
+    // After one, the next message builds a new producer.
+    async function currentProducer() {
+      const producer = node.flowProducer;
+      if ((await ready) || node.bullConn.config.backend !== "postgres") {
+        return producer;
+      }
+      if (closing) {
+        // Close already released the producer: build nothing it cannot release.
+        throw new Error("bullmq flow node is closing");
+      }
+      if (node.flowProducer !== producer) {
+        // Another message already rebuilt it.
+        return node.flowProducer;
+      }
+      node.flowProducer = node.bullConn.createFlowProducer(node);
+      ready = node.flowProducer
+        ? watchResourceReadiness(node, node.flowProducer)()
+        : false;
+      await node.bullConn.releaseResource(producer);
+      if (!node.flowProducer) {
+        throw new Error(
+          "BullMQ flow producer is unavailable; see the queue configuration node's error",
+        );
+      }
+      return node.flowProducer;
+    }
 
     node.on("input", async function onInput(msg, send, done) {
       try {
@@ -1161,13 +1219,13 @@ module.exports = function registerBullMQNodes(RED) {
           if (msg.payload.length === 0) {
             throw new Error("bullmq flow requires at least one flow tree");
           }
-          const trees = await node.flowProducer.addBulk(
+          const trees = await (await currentProducer()).addBulk(
             msg.payload.map((flow) => withBulkFlowJobDefaults(flow, retention))
           );
           msg.payload = trees.map(serializeFlowJob);
         } else {
           msg.payload = serializeFlowJob(
-            await node.flowProducer.add(
+            await (await currentProducer()).add(
               msg.payload,
               withFlowJobDefaults(msg.payload, msg.flowopts, retention)
             )
@@ -1181,6 +1239,7 @@ module.exports = function registerBullMQNodes(RED) {
     });
 
     node.on("close", async function onClose(removed, done) {
+      closing = true;
       try {
         await node.bullConn.releaseResource(node.flowProducer);
         done();
