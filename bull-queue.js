@@ -914,6 +914,15 @@ module.exports = function registerBullMQNodes(RED) {
         setConnected(node);
       });
     }
+    if (node.completionMode === "manual") {
+      // The job now belongs to no one here: cancelling it fails its
+      // acknowledgement (see the abort listener in lib/acknowledgements.js).
+      node.worker.on("lockRenewalFailed", (jobIds) => {
+        for (const jobId of jobIds) {
+          node.worker.cancelJob(jobId, `BullMQ job lock lost for job ${jobId}`);
+        }
+      });
+    }
     node.worker.on("closed", () => setDisconnected(node));
     setConnecting(node);
 
@@ -997,8 +1006,10 @@ module.exports = function registerBullMQNodes(RED) {
             return;
           }
           case "rateLimit":
-            await context.queue.rateLimit(msg.duration);
-            context.fail(Worker.RateLimitError());
+            await context.transition(
+              () => context.queue.rateLimit(msg.duration),
+              Worker.RateLimitError(),
+            );
             done();
             return;
           // Step/retry transitions. Each hands the job's lock token back to
@@ -1006,8 +1017,10 @@ module.exports = function registerBullMQNodes(RED) {
           // the worker special-cases, so the job is NOT moved to failed
           // (worker.js checks DelayedError and WaitingError).
           case "moveToWait": {
-            await context.job.moveToWait(context.token);
-            context.fail(new WaitingError());
+            await context.transition(
+              () => context.job.moveToWait(context.token),
+              new WaitingError(),
+            );
             msg.payload = true;
             send(msg);
             done();
@@ -1020,8 +1033,10 @@ module.exports = function registerBullMQNodes(RED) {
                 "moveToDelayed requires msg.delay in milliseconds"
               );
             }
-            await context.job.moveToDelayed(Date.now() + delay, context.token);
-            context.fail(new DelayedError());
+            await context.transition(
+              () => context.job.moveToDelayed(Date.now() + delay, context.token),
+              new DelayedError(),
+            );
             msg.payload = true;
             send(msg);
             done();

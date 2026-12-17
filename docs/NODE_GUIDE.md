@@ -101,7 +101,7 @@ Step and retry transitions. Each transition returns the lock token of the job to
 
 In manual mode, if nothing settles an active job before the Ack Timeout, the current attempt fails. The maximum Ack Timeout is 2147483647 ms (about 24.8 days). Use `0` for no limit. BullMQ delivers the job again only if it has attempts left (see `attempts` and Max Started Attempts). Make the external writes of the flow safe to repeat. A job that stays active without a lock renewal is stalled. BullMQ can start a stalled job again. Max Started Attempts stops a job that starts too many times.
 
-Send `moveToWait` to run the job again now. Send `moveToDelayed` with `msg.delay` to run it again later. Guide: [BullMQ stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs).
+Send `moveToWait` to run the job again now. Send `moveToDelayed` with `msg.delay` to run it again later. While `moveToWait`, `moveToDelayed`, or `rateLimit` waits for the backend, every other action on the same acknowledgement fails. If the worker loses the lock of the job, the acknowledgement fails and later actions on it fail too. Another worker can then run the job again. Guide: [BullMQ stalled jobs](https://docs.bullmq.io/guide/workers/stalled-jobs).
 
 ```js
 msg.cmd = "moveToDelayed";
