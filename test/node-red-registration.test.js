@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { EventEmitter } = require("node:events");
+const { EventEmitter, once } = require("node:events");
 const { setImmediate: tick } = require("node:timers/promises");
 const test = require("node:test");
 
@@ -21,12 +21,15 @@ const {
   UnsupportedPostgresVersionError,
 } = require("bullmq");
 
-// A Node-RED node signals completion through the `done` callback it is handed, not through
-// an event or a promise: a resolver hands it one -- every call site below reads as a plain await.
-function emitInput(node, msg, send = () => {}) {
-  const { promise, resolve } = Promise.withResolvers();
-  node.emit("input", msg, send, resolve);
-  return promise;
+// A Node-RED node signals completion through the `done` callback it is handed. The callback
+// emits an event, so every call site below reads as a plain await of the done error.
+async function emitInput(node, msg, send = () => {}) {
+  const finished = new EventEmitter();
+  const [[err]] = await Promise.all([
+    once(finished, "done"),
+    node.emit("input", msg, send, (doneErr) => finished.emit("done", doneErr)),
+  ]);
+  return err;
 }
 
 function createRED(options = {}) {
@@ -433,13 +436,13 @@ test("bullmq cmd reports a usable error when the queue could not be built", asyn
 // rateLimit. While either awaits the backend, a second action on the same acknowledgement fails.
 for (const action of ["moveToWait", "rateLimit"]) {
   test(`a second action is rejected while ${action} awaits the backend`, async () => {
-    const gate = Promise.withResolvers();
+    const gate = new EventEmitter();
     let processor;
     const worker = new EventEmitter();
     worker.close = async () => {};
     worker.waitUntilReady = async () => {};
     worker.run = async () => {};
-    const queue = { rateLimit: () => gate.promise };
+    const queue = { rateLimit: () => once(gate, "go") };
     const queueConfig = {
       config: { queueName: "racecasts" },
       register() {},
@@ -476,23 +479,30 @@ for (const action of ["moveToWait", "rateLimit"]) {
       id: "race",
       name: "default",
       data: {},
-      moveToWait: () => gate.promise,
+      moveToWait: () => once(gate, "go"),
     };
-    const processing = assert.rejects(processor(job, "token"));
-    const [msg] = sent;
-    const first = emitInput(jobNode(action), { ...msg, duration: 1 });
-    const second = await emitInput(jobNode("complete"), { ...msg });
-    assert.match(second.message, /already being settled/);
-    gate.resolve();
-    assert.equal(await first, undefined);
-    await processing;
+    await Promise.all([
+      assert.rejects(processor(job, "token")),
+      (async () => {
+        const [msg] = sent;
+        const [first] = await Promise.all([
+          emitInput(jobNode(action), { ...msg, duration: 1 }),
+          (async () => {
+            const second = await emitInput(jobNode("complete"), { ...msg });
+            assert.match(second.message, /already being settled/);
+            gate.emit("go");
+          })(),
+        ]);
+        assert.equal(first, undefined);
+      })(),
+    ]);
   });
 }
 
 // Keep (K2): a startup that fails only after the node began closing, an order a live store cannot
 // force. The message waiting on it must not build a producer that the close already missed.
 test("bullmq flow builds no producer after its close began", async () => {
-  const gate = Promise.withResolvers();
+  const gate = new EventEmitter();
   const built = [];
   const released = [];
   const queueConfig = {
@@ -501,7 +511,10 @@ test("bullmq flow builds no producer after its close began", async () => {
     reportBackendFailure() {},
     createFlowProducer() {
       const producer = new EventEmitter();
-      producer.waitUntilReady = () => gate.promise;
+      producer.waitUntilReady = async () => {
+        const [err] = await once(gate, "fail");
+        throw err;
+      };
       built.push(producer);
       return producer;
     },
@@ -517,14 +530,22 @@ test("bullmq flow builds no producer after its close began", async () => {
   const node = {};
   RED.registered.get("bullmq flow").constructor.call(node, { queue: "q" });
 
-  const input = emitInput(node, {
-    payload: { name: "parent", queueName: "flowcasts", data: {} },
-  });
-  const { promise: closed, resolve } = Promise.withResolvers();
-  node.emit("close", true, resolve);
-  await closed;
-  gate.reject(new Error("connect ECONNREFUSED"));
-  assert.match((await input).message, /closing/);
+  await Promise.all([
+    (async () => {
+      const err = await emitInput(node, {
+        payload: { name: "parent", queueName: "flowcasts", data: {} },
+      });
+      assert.match(err.message, /closing/);
+    })(),
+    (async () => {
+      const closer = new EventEmitter();
+      await Promise.all([
+        once(closer, "done"),
+        node.emit("close", true, () => closer.emit("done")),
+      ]);
+      gate.emit("fail", new Error("connect ECONNREFUSED"));
+    })(),
+  ]);
   assert.equal(built.length, 1);
   assert.deepEqual(released, built);
 });
@@ -532,7 +553,7 @@ test("bullmq flow builds no producer after its close began", async () => {
 // Keep (K2): two messages wait on one failed startup at the same moment. Only one replacement
 // producer may be built; the other message uses it.
 test("bullmq flow builds one replacement producer for concurrent messages", async () => {
-  const failed = Promise.withResolvers();
+  const gate = new EventEmitter();
   const built = [];
   const queueConfig = {
     config: { queueName: "flowcasts", backend: "postgres" },
@@ -541,7 +562,12 @@ test("bullmq flow builds one replacement producer for concurrent messages", asyn
     createFlowProducer() {
       const producer = new EventEmitter();
       producer.waitUntilReady =
-        built.length === 0 ? () => failed.promise : async () => {};
+        built.length === 0
+          ? async () => {
+              const [err] = await once(gate, "fail");
+              throw err;
+            }
+          : async () => {};
       producer.add = async (tree) => ({ job: { id: "1", name: tree.name } });
       built.push(producer);
       return producer;
@@ -556,12 +582,12 @@ test("bullmq flow builds one replacement producer for concurrent messages", asyn
   const node = {};
   RED.registered.get("bullmq flow").constructor.call(node, { queue: "q" });
   const tree = { name: "parent", queueName: "flowcasts", data: {} };
-  const inputs = [
+  const results = await Promise.all([
     emitInput(node, { payload: tree }),
     emitInput(node, { payload: tree }),
-  ];
-  failed.reject(new Error("connect ECONNREFUSED"));
-  assert.deepEqual(await Promise.all(inputs), [undefined, undefined]);
+    gate.emit("fail", new Error("connect ECONNREFUSED")),
+  ]);
+  assert.deepEqual(results, [undefined, undefined, true]);
   assert.equal(built.length, 2);
 });
 
@@ -574,9 +600,10 @@ test("a retired backend cannot overwrite the status of its replacement", () => {
   const node = {};
   Server.call(node, { name: "retiredcasts" });
   const retired = new EventEmitter();
-  retired.waitUntilReady = () => Promise.withResolvers().promise;
+  // Startups that never finish: only the events below decide the status.
+  retired.waitUntilReady = () => once(new EventEmitter(), "never");
   const replacement = new EventEmitter();
-  replacement.waitUntilReady = () => Promise.withResolvers().promise;
+  replacement.waitUntilReady = () => once(new EventEmitter(), "never");
   node.watchBackend(retired);
   node.watchBackend(replacement);
   replacement.emit("ready");

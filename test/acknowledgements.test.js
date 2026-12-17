@@ -140,13 +140,14 @@ test("a second action is rejected while a transition is in flight", async () => 
   const registry = new AcknowledgementRegistry();
   const { ackId, entry } = registry.create(context(), 0);
   const gate = new EventEmitter();
-  const settled = assert.rejects(entry.wait(), /moved/);
-
-  const moving = entry.transition(() => once(gate, "go"), new Error("moved"));
-  assert.throws(() => registry.get(ackId), /already being settled/);
-  gate.emit("go");
-  await moving;
-  await settled;
+  await Promise.all([
+    assert.rejects(entry.wait(), /moved/),
+    entry.transition(() => once(gate, "go"), new Error("moved")),
+    (async () => {
+      assert.throws(() => registry.get(ackId), /already being settled/);
+      gate.emit("go");
+    })(),
+  ]);
 });
 
 // K5: a timeout during a transition settles at once, and a late backend failure changes nothing.
@@ -154,16 +155,20 @@ test("a timeout during a transition keeps its failure", async () => {
   const registry = new AcknowledgementRegistry();
   // The real timer fires while the backend call is still pending.
   const { ackId, entry } = registry.create(context(), 5);
-  const gate = Promise.withResolvers();
-  const settled = assert.rejects(entry.wait(), /timed out after 5ms/);
-
-  const moving = assert.rejects(
-    entry.transition(() => gate.promise, new Error("moved")),
-    /backend down/,
-  );
-  await settled;
-  gate.reject(new Error("backend down"));
-  await moving;
+  const gate = new EventEmitter();
+  await Promise.all([
+    assert.rejects(
+      entry.transition(async () => {
+        const [err] = await once(gate, "fail");
+        throw err;
+      }, new Error("moved")),
+      /backend down/,
+    ),
+    (async () => {
+      await assert.rejects(entry.wait(), /timed out after 5ms/);
+      gate.emit("fail", new Error("backend down"));
+    })(),
+  ]);
   assert.throws(() => registry.get(ackId), /already-settled/);
 });
 
@@ -365,18 +370,21 @@ function setupHarness() {
     return { ackId: sent.at(-1).bull.ackId, resultPromise };
   }
 
-  // Resolves when the bullmq job node calls its `done` callback. Captures both send paths.
-  function dispatch(msg) {
+  // Finishes when the bullmq job node calls its `done` callback. Captures both send paths.
+  async function dispatch(msg) {
     const outputs = [];
     jobNode.send = (m) => outputs.push(m);
-    const { promise, resolve } = Promise.withResolvers();
-    jobNode.emit(
-      "input",
-      msg,
-      (m) => outputs.push(m),
-      (doneErr) => resolve({ outputs, doneErr }),
-    );
-    return promise;
+    const finished = new EventEmitter();
+    const [[doneErr]] = await Promise.all([
+      once(finished, "done"),
+      jobNode.emit(
+        "input",
+        msg,
+        (m) => outputs.push(m),
+        (err) => finished.emit("done", err),
+      ),
+    ]);
+    return { outputs, doneErr };
   }
 
   return { runJob, dispatch };

@@ -311,15 +311,17 @@ fullTest(
 
       // BullMQ emits lockRenewalFailed, then this error, in the same tick. The job is no longer
       // this worker's, so BullMQ cannot move it to failed: no failed event follows.
-      const lost = nr.waitFor(
-        "log",
-        (line) =>
-          line.includes(`[bullmq run:${$a("run")}]`) &&
-          line.includes("could not renew lock for job same"),
-        { ms: 40000, after: nr.mark() },
-      );
-      assert.equal(await redis.del("bull:lockacasts:same:lock"), 1);
-      await lost;
+      const [, deleted] = await Promise.all([
+        nr.waitFor(
+          "log",
+          (line) =>
+            line.includes(`[bullmq run:${$a("run")}]`) &&
+            line.includes("could not renew lock for job same"),
+          { ms: 40000, after: nr.mark() },
+        ),
+        redis.del("bull:lockacasts:same:lock"),
+      ]);
+      assert.equal(deleted, 1);
 
       await assert.rejects(
         ackA.act(activeA, "updateData", { jobData: "stale" }),

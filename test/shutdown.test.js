@@ -339,14 +339,20 @@ test("config close starts independent resource pairs concurrently", async () => 
   const started = [];
   const progress = new EventEmitter();
   // A gate remembers its release, so a close() that starts after it still passes.
-  const gate = () => Promise.withResolvers();
+  const gate = () => Object.assign(new EventEmitter(), { open: false });
+  const release = (g) => {
+    g.open = true;
+    g.emit("open");
+  };
   const ownerGate = gate();
   const connectionGate = gate();
-  const resource = (name, { promise }) => ({
+  const resource = (name, g) => ({
     async close() {
       started.push(name);
       progress.emit("started");
-      await promise;
+      if (!g.open) {
+        await once(g, "open");
+      }
     },
   });
   // Resolves once `count` resources have started closing, the event each close() emits.
@@ -361,25 +367,27 @@ test("config close starts independent resource pairs concurrently", async () => 
     [resource("owner-b", ownerGate), resource("connection-b", connectionGate)],
   ]);
 
-  const closing = invokeClose(server);
-  try {
-    await untilStarted(2);
-    assert.deepEqual(started.slice().sort(), ["owner-a", "owner-b"]);
-    ownerGate.resolve();
-    await untilStarted(4);
-    assert.deepEqual(started.slice().sort(), [
-      "connection-a",
-      "connection-b",
-      "owner-a",
-      "owner-b",
-    ]);
-    connectionGate.resolve();
-    await closing;
-  } finally {
-    ownerGate.resolve();
-    connectionGate.resolve();
-    await closing;
-  }
+  await Promise.all([
+    invokeClose(server),
+    (async () => {
+      try {
+        await untilStarted(2);
+        assert.deepEqual(started.slice().sort(), ["owner-a", "owner-b"]);
+        release(ownerGate);
+        await untilStarted(4);
+        assert.deepEqual(started.slice().sort(), [
+          "connection-a",
+          "connection-b",
+          "owner-a",
+          "owner-b",
+        ]);
+      } finally {
+        // Always open both gates, so the close finishes even when an assertion fails.
+        release(ownerGate);
+        release(connectionGate);
+      }
+    })(),
+  ]);
 });
 
 // K2: a close that exceeds its budget cannot be forced live in a deterministic way.
