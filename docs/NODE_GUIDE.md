@@ -129,7 +129,7 @@ QueueEvents source node. An empty event filter subscribes to: `active`, `added`,
 Output:
 
 - `msg.topic`: event name
-- `msg.payload`: BullMQ event payload
+- `msg.payload`: BullMQ event payload. The `drained` event has no payload.
 - `msg.bull`: queue, event, and event id metadata
 
 ## `bullmq flow`

@@ -183,7 +183,7 @@ return msg;
 - `getJobSchedulersCount`
 - `removeJobScheduler`
 
-`upsertJobScheduler` uses `msg.schedulerId`, `msg.repeat`, and `msg.template`. Lookup and removal use the exact id in `msg.schedulerId`.
+`upsertJobScheduler` uses `msg.schedulerId`, `msg.repeat`, and `msg.template`. Lookup and removal use the exact id in `msg.schedulerId`, spaces included. Job commands also use the exact `msg.jobId`.
 
 Set `msg.repeat.pattern` or `msg.repeat.every`. Do not set both. The command rejects the Bull v4 fields `cron` and `utc`.
 

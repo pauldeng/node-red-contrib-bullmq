@@ -424,6 +424,50 @@ test("config close force-disconnects within one shutdown budget", async () => {
   }
 });
 
+// A rejected close is not a clean close: Redis with QUIT renamed rejects quit(), and the client
+// must still be disconnected, or the socket stays open after the redeploy.
+test("config close disconnects a connection whose quit() or close() rejects", async () => {
+  const RED = createRED();
+  registerBullMQNodes(RED);
+  const server = buildServerNode(RED);
+  const disconnected = [];
+  const owner = {
+    async close() {
+      throw new Error("close failed");
+    },
+    getBackend() {
+      return {
+        connection: {
+          _client: {
+            disconnect() {
+              disconnected.push("owner");
+            },
+          },
+        },
+      };
+    },
+  };
+  const connection = {
+    status: "ready",
+    async quit() {
+      throw new Error("ERR unknown command 'quit'");
+    },
+    disconnect() {
+      disconnected.push("connection");
+    },
+  };
+  server.resources = new Map([[owner, connection]]);
+  try {
+    assert.equal(
+      await settleWithin(invokeClose(server), CLOSE_DEADLINE_MS),
+      "closed",
+    );
+    assert.deepEqual(disconnected.sort(), ["connection", "owner"]);
+  } finally {
+    forceCleanup(server);
+  }
+});
+
 // K2: a close() cut off by the budget cannot be forced live in a deterministic way for the timers (PostgreSQL stalled query).
 test("config close force-disconnects both raw clients and stops the timers of a BullMQ owner", async () => {
   const RED = createRED();

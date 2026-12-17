@@ -88,13 +88,14 @@ function closeBudgetFor(connection) {
   return connection.status === "ready" ? GRACEFUL_CLOSE_MS : CLOSE_GRACE_MS;
 }
 
+// "failed" is not a clean close: the caller still force-disconnects.
 async function settled(promise) {
   try {
     await promise;
-  } catch (err) {
-    // a failed graceful close still counts as settled
+    return "settled";
+  } catch {
+    return "failed";
   }
-  return "settled";
 }
 
 async function settleWithin(promise, ms) {
@@ -173,7 +174,7 @@ async function closeResource(resource, connection) {
     // connections and force-disconnect everything else. A quit() on a
     // reconnecting client can settle while the client keeps reconnecting.
     if (resource.status === "ready" && typeof resource.quit === "function") {
-      if ((await settleWithin(resource.quit(), CLOSE_GRACE_MS)) === "timeout") {
+      if ((await settleWithin(resource.quit(), CLOSE_GRACE_MS)) !== "settled") {
         await forceDisconnect(resource);
       }
     } else {
@@ -186,8 +187,8 @@ async function closeResource(resource, connection) {
   // never became ready, so cap the graceful close and force-disconnect when
   // it does not settle in time (see forceDisconnect for the fallback chain).
   if (
-    (await settleWithin(resource.close(), closeBudgetFor(connection))) ===
-    "timeout"
+    (await settleWithin(resource.close(), closeBudgetFor(connection))) !==
+    "settled"
   ) {
     await forceDisconnect(resource);
   }
@@ -391,7 +392,7 @@ function describeBackendFailure(err) {
 }
 
 function createJobMessage(job, queueName, extraBull = {}) {
-  const data = job.data || {};
+  const data = job.data === undefined ? {} : job.data;
   return {
     payload:
       data && Object.prototype.hasOwnProperty.call(data, "payload")
@@ -1084,6 +1085,11 @@ module.exports = function registerBullMQNodes(RED) {
     const events = parseEventFilter(n.events);
     for (const event of events) {
       node.queueEvents.on(event, (payload, eventId) => {
+        // BullMQ emits "drained" with the stream id as its only argument.
+        if (event === "drained") {
+          eventId = payload;
+          payload = undefined;
+        }
         node.send({
           topic: event,
           payload,
