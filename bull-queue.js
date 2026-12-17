@@ -529,7 +529,14 @@ module.exports = function registerBullMQNodes(RED) {
           return { resource: undefined, connection };
         }
       } else {
-        resource = construct(options);
+        try {
+          resource = construct(options);
+        } catch (err) {
+          // BullMQ validates (for example the queue name) after the
+          // connection was opened; close it, or every deploy leaks a socket.
+          connection.disconnect();
+          throw err;
+        }
       }
 
       // On postgres there is no connection of our own -- the owner is tracked
@@ -790,6 +797,9 @@ module.exports = function registerBullMQNodes(RED) {
       return;
     }
 
+    // Checked here, not per job: a bad value must stop the node, not fail every job.
+    const ackTimeoutMs =
+      node.completionMode === "manual" ? parseAckTimeoutMs(n.ackTimeout) : 0;
     const workerOptions = {
       concurrency: parsePositiveInteger(n.concurrency, 1, "Concurrency"),
       maxStartedAttempts: parsePositiveInteger(
@@ -829,7 +839,7 @@ module.exports = function registerBullMQNodes(RED) {
     // a message.
     const processor = async (job, token, signal) => {
       if (node.completionMode === "manual") {
-        const timeoutMs = parseAckTimeoutMs(n.ackTimeout);
+        const timeoutMs = ackTimeoutMs;
         const acknowledgement = acknowledgements.create(
           {
             job,

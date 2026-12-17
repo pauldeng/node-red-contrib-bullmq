@@ -441,7 +441,7 @@
     <li><b>Cluster Nodes</b> (Connection tab): Cluster seed nodes. Separate them with commas or new lines. Example: <code>redis-a:6379, redis-b:6379</code>. Enter AWS MemoryDB cluster configuration endpoints here.</li>
     <li><b>Sentinels</b> (Connection tab): Sentinel endpoints. Separate them with commas or new lines. Example: <code>sentinel-a:26379, sentinel-b:26379</code>.</li>
     <li><b>Master</b> (Connection tab): Sentinel master name, for example <code>mymaster</code>.</li>
-    <li><b>Database</b> (Advanced tab): Redis database number for standalone or Sentinel data connections. Cluster and MemoryDB deployments use Redis database <code>0</code>.</li>
+    <li><b>Database</b> (Advanced tab): Redis database number for standalone or Sentinel data connections. Cluster and MemoryDB deployments use Redis database <code>0</code>. Leave it blank for database <code>0</code>. Any other value must be a whole number of <code>0</code> or more.</li>
     <li><b>Database Name</b> (Connection tab): The PostgreSQL database that holds the BullMQ schema. It is not the Redis <b>Database</b> number above, which is an index and not a name. If this field is blank, node-postgres uses the <code>PGDATABASE</code> environment variable and then the operating-system user name. For a blank <b>Username</b>, node-postgres does the same with <code>PGUSER</code>.</li>
     <li><b>Schema</b> (Advanced tab): PostgreSQL schema for the BullMQ tables. The default is <code>bullmq</code>. Separate schemas keep independent queue sets in one database.</li>
     <li><b>Pool Max</b> (Advanced tab): Maximum PostgreSQL connections in each pool. A blank field uses the default of <code>2</code>. The runtime rejects <code>0</code>, because a pool that can never give a connection cannot run a queue. BullMQ builds one pool for each queue, worker, event listener, and flow producer. Each worker and event listener also holds one extra <code>LISTEN</code> connection. A config node that feeds all four therefore uses up to 4 &times; <b>Pool Max</b> + 2 server connections &mdash; 10 at the default. Start with the default. Increase it only if the pool waits that you observe justify the extra server connections. Worker <b>Concurrency</b> does not need a one-to-one pool size.</li>
@@ -803,7 +803,7 @@ return msg;</pre>
     <li><b>Name</b> (General tab): Optional label shown in the Node-RED workspace.</li>
     <li><b>Queue</b> (General tab): Queue config node used by the worker.</li>
     <li><b>Completion</b> (General tab): <code>Immediate</code> completes the BullMQ job after the node emits the message. <code>Manual acknowledgement</code> keeps the job active until a downstream <code>bullmq job</code> node completes, fails, or updates it.</li>
-    <li><b>Ack Timeout</b> (General tab): Maximum time in milliseconds to wait for manual acknowledgement before the node fails the active job. Set to <code>0</code> to wait indefinitely.</li>
+    <li><b>Ack Timeout</b> (General tab): Maximum time in milliseconds to wait for manual acknowledgement before the node fails the active job. Set to <code>0</code> to wait indefinitely. The maximum is <code>2147483647</code> (about 24.8 days).</li>
     <li><b>Concurrency</b> (General tab): Number of jobs this worker can process at the same time.</li>
     <li><b>Max Started Attempts</b> (Advanced tab): Maximum number of times that one job can start. The default is <code>100</code>. After that, BullMQ fails the job as unrecoverable. This limits the loops that repeated <code>moveToWait</code> or <code>moveToDelayed</code> actions cause.</li>
     <li><b>Limiter Max</b> (Advanced tab): Optional worker-side rate limit count.</li>
@@ -889,7 +889,21 @@ return msg;</pre>
         name: { value: "" },
         queue: { type: "bullmq-queue-server", required: true },
         completionMode: { value: "immediate" },
-        ackTimeout: { value: 300000, validate: RED.validators.number() },
+        ackTimeout: {
+          value: 300000,
+          validate: function(v, opt) {
+            var valid = RED.validators.number()(v, opt);
+            if (valid !== true) {
+              return valid;
+            }
+            // Only Manual mode uses it, and a longer Node.js timer fires after 1 ms.
+            var mode = $("#node-input-completionMode").length
+              ? $("#node-input-completionMode").val()
+              : this.completionMode;
+            return mode !== "manual" || Number(v) <= 2147483647 ||
+              "Ack Timeout must be at most 2147483647 ms";
+          }
+        },
         concurrency: { value: 1, validate: positiveInteger },
         maxStartedAttempts: { value: 100, validate: positiveInteger },
         limiterMax: {

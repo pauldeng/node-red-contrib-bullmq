@@ -233,6 +233,30 @@ test("reads TLS verification with surrounding whitespace as the runtime value", 
   }
 });
 
+test("checks the Redis database number on standalone and Sentinel only", () => {
+  const sentinel = {
+    name: "q",
+    deployment: "sentinel",
+    sentinels: "sentinel.example.test:26379",
+    sentinelMasterName: "mymaster",
+  };
+  assert.throws(
+    () => normalizeQueueConfig({ ...sentinel, db: "oops" }),
+    /Redis database must be a non-negative integer/,
+  );
+  assert.equal(normalizeQueueConfig({ ...sentinel, db: " 2 " }).db, 2);
+  assert.equal(normalizeQueueConfig({ name: "q", db: "" }).db, undefined);
+  assert.equal(
+    normalizeQueueConfig({
+      name: "q",
+      deployment: "cluster",
+      clusterNodes: "redis.example.test:6379",
+      db: "oops",
+    }).db,
+    undefined,
+  );
+});
+
 test("keeps endpoint text out of endpoint errors", () => {
   for (const endpoint of [
     "redis://user:MARKER@example.invalid:oops",

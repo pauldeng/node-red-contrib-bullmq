@@ -143,7 +143,7 @@ The runtime applies cluster auth and TLS through the ioredis `redisOptions`. The
 
 The BullMQ prefix must contain a Redis hash tag. The package rejects untagged Cluster prefixes to prevent `CROSSSLOT` failures.
 
-A hash tag is the part of the prefix in braces. Redis puts all keys with the same tag on one cluster node. See the guide [BullMQ Redis Cluster](https://docs.bullmq.io/bull/patterns/redis-cluster).
+A hash tag is the part of the prefix in braces. Redis puts all keys with the same tag on one cluster node. Redis uses only the first pair of braces. That pair must not be empty, so the package rejects a prefix such as `{}{bull}`. See the guide [BullMQ Redis Cluster](https://docs.bullmq.io/bull/patterns/redis-cluster).
 
 `{bull}` is the default. Independent queues can use different tagged prefixes to spread load across cluster nodes, for example `{orders}` and `{emails}`. Prefixes that one `bullmq flow` tree or one `FlowProducer.addBulk` batch uses must contain the same Redis hash tag. BullMQ updates those queues atomically, and all involved keys must share a slot. The exact prefixes can differ, for example `{flow}:orders` and `{flow}:emails`. Each worker must use the exact prefix that is assigned to its queue in the flow.
 

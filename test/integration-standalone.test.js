@@ -367,6 +367,25 @@ const REJECTED_CONFIGS = [
     /Cluster BullMQ prefix must contain a Redis hash tag/,
   ],
   [
+    "cluster-prefix-empty-tag",
+    {
+      deployment: "cluster",
+      clusterNodes: "redis.example.test:6379",
+      prefix: "{}{bull}",
+    },
+    /Cluster BullMQ prefix must contain a Redis hash tag/,
+  ],
+  [
+    "redis-db-text",
+    { db: "oops" },
+    /Redis database must be a non-negative integer/,
+  ],
+  [
+    "redis-db-negative",
+    { db: "-1" },
+    /Redis database must be a non-negative integer/,
+  ],
+  [
     "url-credentials",
     {
       deployment: "cluster",
@@ -5950,6 +5969,50 @@ for (const adapter of ADAPTERS) {
     },
   );
 }
+
+// BullMQ rejects a Redis queue name with ":" only after this package has opened the producer
+// connection. That connection must close, or every deploy of the bad config leaks a socket.
+liveTest(
+  REDIS_ADAPTER,
+  "a queue name that BullMQ rejects leaves no connection open",
+  {},
+  async ({ store, nr }) => {
+    const $ = scope("badname");
+    await nr.deploy(flow(fence($("fence"))));
+    await connectionsReach(REDIS_ADAPTER, store, 0);
+
+    const start = nr.mark();
+    await nr.deploy(
+      flow(
+        queueNode(REDIS_ADAPTER, store, $("queue"), "bad:name"),
+        through($, "cmd", { type: "bullmq cmd", queue: $("queue") }),
+        fence($("fence")),
+      ),
+    );
+    const settled = await logFence(nr, $("fence"));
+    assert.ok(
+      nr
+        .history(start, settled)
+        .some(
+          (r) => r.kind === "log" && /Queue name cannot contain :/.test(r.data),
+        ),
+      "BullMQ rejected the queue name",
+    );
+
+    // A valid queue on the same server: exactly its own connection, no leaked one.
+    await nr.deploy(
+      flow(
+        queueNode(REDIS_ADAPTER, store, $("good"), "goodname"),
+        through($, "good", { type: "bullmq cmd", queue: $("good") }),
+        fence($("fence")),
+      ),
+    );
+    await request(nr, $, "good", { cmd: "getJobCounts" });
+    assert.equal(await REDIS_ADAPTER.connectionCount(store), 1);
+    await nr.deploy(flow(fence($("fence"))));
+    await connectionsReach(REDIS_ADAPTER, store, 0);
+  },
+);
 
 // Each of the four BullMQ owners (Queue behind bullmq cmd, Worker behind bullmq run,
 // QueueEvents behind bullmq events, FlowProducer behind bullmq flow) opens its own store
