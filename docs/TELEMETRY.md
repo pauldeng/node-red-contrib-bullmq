@@ -46,7 +46,7 @@ BullMQ emits:
 
 ## `bullmq events` Is Not Traced
 
-BullMQ 6.7.14 types `QueueEventsOptions` as `Omit<QueueBaseOptions, 'telemetry'>`. `QueueEvents` accepts no telemetry client. Thus `bullmq events` never emits spans or metrics, whatever the toggles of the config node are.
+BullMQ 6.7.15 types `QueueEventsOptions` as `Omit<QueueBaseOptions, 'telemetry'>`. `QueueEvents` accepts no telemetry client. Thus `bullmq events` never emits spans or metrics, whatever the toggles of the config node are.
 
 ## Zero-Dependency Alternative
 
