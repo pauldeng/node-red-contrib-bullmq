@@ -576,7 +576,7 @@ msg.jobopts = {
   }
 };
 return msg;</pre>
-  <p>Set a global rate limit of two jobs per second. If a <code>bullmq run</code> node also sets Limiter fields, on Redis BullMQ uses the global maximum and duration, and on PostgreSQL it uses the global maximum with the node's Limiter Duration. Leave the Limiter fields blank:</p>
+  <p>Set a global rate limit of two jobs per second. When both a global rate limit and the Limiter fields of a <code>bullmq run</code> node are set, the result depends on the backend. On Redis, BullMQ uses the global maximum and duration. On PostgreSQL, it uses the global maximum with the node's Limiter Duration. Leave the Limiter fields blank:</p>
   <pre>msg.cmd =
   "setGlobalRateLimit";
 msg.payload = {

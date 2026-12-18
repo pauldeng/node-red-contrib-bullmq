@@ -279,7 +279,7 @@ Guides: [auto removal of jobs](https://docs.bullmq.io/guide/queues/auto-removal-
 
 Three settings limit the work. The Concurrency of a `bullmq run` node limits the jobs that one worker runs at the same time. A global concurrency (`setGlobalConcurrency` with `msg.concurrency`) limits the active jobs of the queue across all workers. A rate limit (`setGlobalRateLimit`, or the Limiter fields of `bullmq run`) limits the jobs that start in a time window. Guides: [concurrency](https://docs.bullmq.io/guide/workers/concurrency), [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency) and [rate limiting](https://docs.bullmq.io/guide/rate-limiting).
 
-If a `bullmq run` node also sets Limiter fields, on Redis BullMQ uses the global maximum and duration, and on PostgreSQL it uses the global maximum with the Limiter Duration of the node. Leave the Limiter fields blank when you use a global rate limit. `setGlobalRateLimit` needs `max` and `duration`. For each value, the command reads `msg.max` or `msg.duration` first. If that field is not set, it reads `msg.payload.max` or `msg.payload.duration`.
+When both a global rate limit and the Limiter fields of a `bullmq run` node are set, the result depends on the backend. On Redis, BullMQ uses the global maximum and duration. On PostgreSQL, it uses the global maximum with the Limiter Duration of the node. Leave the Limiter fields blank when you use a global rate limit. `setGlobalRateLimit` needs `max` and `duration`. For each value, the command reads `msg.max` or `msg.duration` first. If that field is not set, it reads `msg.payload.max` or `msg.payload.duration`.
 
 ## Logs And Metrics
 
