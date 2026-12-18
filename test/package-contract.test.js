@@ -14,7 +14,7 @@ function read(relativePath) {
 // K3: a contract on package.json, the lockfile and the workflows, not runtime logic.
 test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
   assert.equal(packageJson.name, "@pauldeng/node-red-contrib-bullmq");
-  assert.equal(packageJson.version, "3.0.0");
+  assert.equal(packageJson.version, "3.0.1");
   assert.equal(packageJson.main, "bull-queue.js");
   assert.equal(
     packageJson.description,
@@ -41,11 +41,11 @@ test("package metadata targets BullMQ, Node.js 24+, and Node-RED 5.x", () => {
 
   assert.equal(packageJson.dependencies?.bull, undefined);
   assert.equal(packageJson.dependencies?.["sprintf-js"], undefined);
-  assert.equal(packageJson.dependencies?.bullmq, "6.7.14");
+  assert.equal(packageJson.dependencies?.bullmq, "6.7.15");
   assert.equal(packageJson.dependencies?.ioredis, "6.2.0");
   assert.equal(
     packageLock.packages?.["node_modules/bullmq"]?.version,
-    "6.7.14",
+    "6.7.15",
   );
   // BullMQ 6 dropped ioredis to an optional peer dependency, so nothing in
   // bullmq's own tree pins it any more. Our direct dependency is the only

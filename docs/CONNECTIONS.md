@@ -34,7 +34,7 @@ If **Migrations** is on (the default), BullMQ's migrator runs when the connectio
 
 Turn **Migrations** off where the database user cannot change the schema. Then apply BullMQ's migrations yourself. If a queue points at a database where the schema is missing, it reports an actionable error that names the schema, not a stack trace. The node stays usable.
 
-BullMQ 6.7.14 accepts, without an error, a schema that an older BullMQ release migrated. That schema lacks the newer SQL. Existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released. `deduplication.reschedule` needs migration 0006 and does nothing without it. Each time you upgrade this package, apply BullMQ's new migrations before you deploy it.
+BullMQ 6.7.15 accepts, without an error, a schema that an older BullMQ release migrated. That schema lacks the newer SQL. Existing behavior and new features both need the newer SQL. For example, migration 0005 fixes the order in which a `bullmq flow` parent is released. `deduplication.reschedule` needs migration 0006 and does nothing without it. Each time you upgrade this package, apply BullMQ's new migrations before you deploy it.
 
 If **Migrations** is off, each node that connects to an older schema writes one warning with `node.warn()`. The warning shows in the Debug sidebar with warning style. It also shows in the Node-RED log at warn level. It is not an error. The queue runs and Catch nodes do not trigger.
 
@@ -110,7 +110,7 @@ The shared TLS fields apply. If you enable **TLS**, the package builds the `ssl`
 - No raw client access. For this reason, shutdown differs. See the PostgreSQL step in [ARCHITECTURE.md](ARCHITECTURE.md#shutdown).
 - `clean` with state `active` counts `msg.grace` from the enqueue time and ignores the job lock. It can remove a job that a worker runs. Redis skips locked jobs. Do not clean `active` on PostgreSQL.
 - Numeric retention (a numeric Keep Failed, or a `removeOnFail` count) that removes a failed flow child does not release its parent. The parent stays in waiting-children. Redis releases it. `removeOnFail: true` releases the parent on both backends.
-- Three operations in the PostgreSQL adapter of BullMQ 6.7.14 throw `operation '...' is not implemented yet`. They are `trimEvents`, `removeDeprecatedPriorityKey`, and `paginate` for anything other than the `:dependencies` and `:processed` keys of a flow. No path that these nodes use today calls them.
+- Three operations in the PostgreSQL adapter of BullMQ 6.7.15 throw `operation '...' is not implemented yet`. They are `trimEvents`, `removeDeprecatedPriorityKey`, and `paginate` for anything other than the `:dependencies` and `:processed` keys of a flow. No path that these nodes use today calls them.
 - Nothing trims event rows. The `publishEvent` function of the adapter ignores the `maxEvents` argument. Thus the events table grows for as long as the queue is used. If a flow depends on `bullmq events`, prune the table yourself.
 - The PostgreSQL documentation of BullMQ reports lower job throughput than Redis. `addBulk` is close to parity. Use Redis as the faster backend for high job rates. Use PostgreSQL to remove a second datastore from the deployment.
 - `removeJobScheduler` can leave one delayed successor job when a worker claims the job of the scheduler at the same moment. This is a BullMQ race on PostgreSQL (seen with BullMQ 6.3.1; not checked again on 6.7.14).

@@ -512,7 +512,7 @@
       <ul>
         <li>On Redis, BullMQ checks an existing <code>jobId</code> before it checks the deduplication <code>id</code>. A fixed <code>jobId</code> on every add gives a <code>duplicated</code> event and keeps the original run time, even with <code>reschedule: true</code>. Do not set a fixed <code>jobId</code> when you use deduplication.</li>
         <li><code>extend</code>, <code>replace</code> and <code>keepLastIfActive</code> change when the id expires and whether BullMQ emits <code>deduplicated</code>. The result depends on the job state (delayed, waiting, active or paused) and on the backend. Do not use the <code>deduplicated</code> event or the <code>ttl</code> as proof that BullMQ kept or dropped a job. A follow-up job that <code>keepLastIfActive</code> saves becomes a job only after the active job ends. For the details, see the <a href="https://docs.bullmq.io/guide/jobs/deduplication">BullMQ deduplication guide</a>.</li>
-        <li>On PostgreSQL, <code>reschedule</code> needs BullMQ migration 0006. With Migrations off, apply the BullMQ 6.7.14 migrations before you use <code>reschedule</code>. On an older schema, the run time does not move.</li>
+        <li>On PostgreSQL, <code>reschedule</code> needs BullMQ migration 0006. With Migrations off, apply the BullMQ 6.7.15 migrations before you use <code>reschedule</code>. On an older schema, the run time does not move.</li>
       </ul>
     </li>
   </ul>
@@ -576,7 +576,7 @@ msg.jobopts = {
   }
 };
 return msg;</pre>
-  <p>Set a global rate limit of two jobs per second. If a <code>bullmq run</code> node also sets Limiter fields, BullMQ uses its Limiter Duration with the global maximum, so leave the Limiter fields blank:</p>
+  <p>Set a global rate limit of two jobs per second. If a <code>bullmq run</code> node also sets Limiter fields, on Redis BullMQ uses the global maximum and duration, and on PostgreSQL it uses the global maximum with the node's Limiter Duration. Leave the Limiter fields blank:</p>
   <pre>msg.cmd =
   "setGlobalRateLimit";
 msg.payload = {

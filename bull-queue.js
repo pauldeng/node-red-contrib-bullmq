@@ -129,7 +129,7 @@ async function forceDisconnect(resource) {
     disconnectClient(resource);
     return;
   }
-  // BullMQ 6.7.14's public disconnect() can await the same never-ready promise
+  // BullMQ 6.7.15's public disconnect() can await the same never-ready promise
   // as close(), which would spend a second shutdown budget after the first one
   // already expired. The exact BullMQ pin makes this one backend escape hatch
   // deliberate and testable until upstream disconnect becomes bounded.

@@ -160,7 +160,7 @@ Rules for deduplication:
 
 - On Redis, BullMQ checks an existing `jobId` before it checks `deduplication.id`. A fixed `jobId` on every add gives a `duplicated` event and keeps the original run time, even with `reschedule: true`. Do not set a fixed `jobId` when you use deduplication.
 - `extend`, `replace` and `keepLastIfActive` change when the id expires and whether BullMQ emits `deduplicated`. The result depends on the job state (delayed, waiting, active or paused) and on the backend. Do not use the `deduplicated` event or the `ttl` as proof that BullMQ kept or dropped a job. A follow-up job that `keepLastIfActive` saves becomes a job only after the active job ends. Until then, no command shows it. For the details, see the [BullMQ deduplication guide](https://docs.bullmq.io/guide/jobs/deduplication).
-- On PostgreSQL, `reschedule` needs BullMQ migration 0006. With **Migrations** off, apply the BullMQ 6.7.14 migrations before you use `reschedule`. BullMQ accepts an older schema without an error. On an older schema, the second add returns the first job id, but the run time does not move.
+- On PostgreSQL, `reschedule` needs BullMQ migration 0006. With **Migrations** off, apply the BullMQ 6.7.15 migrations before you use `reschedule`. BullMQ accepts an older schema without an error. On an older schema, the second add returns the first job id, but the run time does not move.
 
 Debounce example. Each new add with the same id moves the delayed job to a new run time:
 
@@ -279,7 +279,7 @@ Guides: [auto removal of jobs](https://docs.bullmq.io/guide/queues/auto-removal-
 
 Three settings limit the work. The Concurrency of a `bullmq run` node limits the jobs that one worker runs at the same time. A global concurrency (`setGlobalConcurrency` with `msg.concurrency`) limits the active jobs of the queue across all workers. A rate limit (`setGlobalRateLimit`, or the Limiter fields of `bullmq run`) limits the jobs that start in a time window. Guides: [concurrency](https://docs.bullmq.io/guide/workers/concurrency), [global concurrency](https://docs.bullmq.io/guide/queues/global-concurrency) and [rate limiting](https://docs.bullmq.io/guide/rate-limiting).
 
-If a `bullmq run` node also sets Limiter fields, BullMQ uses the Limiter Duration of the node with the global maximum. Leave the Limiter fields blank when you use a global rate limit. `setGlobalRateLimit` needs `max` and `duration`. For each value, the command reads `msg.max` or `msg.duration` first. If that field is not set, it reads `msg.payload.max` or `msg.payload.duration`.
+If a `bullmq run` node also sets Limiter fields, on Redis BullMQ uses the global maximum and duration, and on PostgreSQL it uses the global maximum with the Limiter Duration of the node. Leave the Limiter fields blank when you use a global rate limit. `setGlobalRateLimit` needs `max` and `duration`. For each value, the command reads `msg.max` or `msg.duration` first. If that field is not set, it reads `msg.payload.max` or `msg.payload.duration`.
 
 ## Logs And Metrics
 

@@ -2,6 +2,32 @@
 
 All notable changes to this package are documented here.
 
+## 3.0.1 - 2026-12-18
+
+Security (GHSA-9q2r-wgp9-54fp):
+
+- Fixed Redis Sentinel with **TLS** on and **Sentinel TLS** off: the connection to the master did not use TLS, so the password and job data went in plaintext. The two switches are now independent: **TLS** encrypts the data connection, **Sentinel TLS** encrypts discovery.
+- Fixed a TLS setting with spaces, for example `"true "` from an imported flow or an environment variable: the runtime turned **Verify TLS** off. The runtime and the editor now ignore the spaces. This also applies to the other on/off settings: **Migrations**, **Telemetry** and its metrics.
+- Fixed Redis endpoint errors: they included the endpoint text, which can hold a password. They now name only the problem.
+
+Fixes:
+
+- Manual acknowledgement: while `moveToWait`, `moveToDelayed` or `rateLimit` waits for the backend, another action on the same acknowledgement now fails. Before, both could report success. If the worker loses the job lock, the acknowledgement now fails, and later actions on it fail too.
+- PostgreSQL: `bullmq cmd` and `bullmq flow` now recover by themselves when the database starts after the deploy. Before, they failed until a full deploy.
+- The runtime now rejects these settings at deploy, with an error:
+  - A Redis **Database** that is not a whole number of 0 or more, on standalone and Sentinel connections. Before, a value that is not a number used database 0, and a negative or fractional value went to Redis.
+  - A manual **Ack Timeout** above 2147483647 ms. Before, the job failed after 1 ms. The editor marks this limit too.
+  - A Cluster **Prefix** whose first hash tag is empty, such as `{}{bull}`.
+- A queue name that BullMQ rejects, such as `bad:name`, no longer leaves a Redis connection open on each deploy.
+- Job data `false`, `0` and `""` now reach `bullmq run` unchanged. On Redis, `null` does too. Before, they arrived as `{}`. PostgreSQL still stores `null` as `{}`.
+- Job ids and scheduler ids are now used exactly, spaces included. Before, `" abc "` was trimmed, so `removeJob` could remove a different job. Commands that require an id still reject an id of only spaces.
+- The `drained` event now has its event id in `msg.bull.eventId` and no payload. Before, the id was in `msg.payload`.
+- A connection whose graceful close fails, for example a Redis `QUIT` that the server renamed, is now disconnected at close. Before, its socket stayed open.
+
+Dependencies:
+
+- Upgraded BullMQ to 6.7.15 (from 6.7.14), pinned exactly. On Redis, a global rate limit's duration now takes precedence over the Limiter Duration of a `bullmq run` node. PostgreSQL is unchanged. No new PostgreSQL migrations. Leave the Limiter fields blank when you use a global rate limit.
+
 ## 3.0.0 - 2026-12-14
 
 - Breaking: the Node.js floor is now 24 (`engines.node` is `>=24`). Node.js 22 is no longer supported. CI tests Node.js 24.0.0 and 26.x.

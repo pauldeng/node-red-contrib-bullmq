@@ -889,6 +889,16 @@ const REJECTED_COMMANDS = [
     { cmd: "removeJob", jobId: "   " },
     /msg\.jobId is required/,
   ],
+  [
+    "removeJob with jobId false",
+    { cmd: "removeJob", jobId: false },
+    /msg\.jobId is required/,
+  ],
+  [
+    "removeJobScheduler with schedulerId 0",
+    { cmd: "removeJobScheduler", schedulerId: 0 },
+    /scheduler id/i,
+  ],
   ["an unknown command", { cmd: "unknown" }, /Unsupported bullmq cmd/],
   [
     "an inherited property as command",
