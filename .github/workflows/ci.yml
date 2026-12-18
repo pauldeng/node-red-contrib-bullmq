@@ -84,6 +84,15 @@ jobs:
       - name: Run tests (fast gate, live Docker tests, editor smoke, coverage)
         run: npm run test:ci
 
+      - name: Upload Playwright failure traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-failures-${{ matrix.node-version }}
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=moderate
 
