@@ -63,9 +63,10 @@ module.exports = defineConfig({
     // Room for the canvas and the debug sidebar side by side.
     viewport: { width: 1600, height: 1000 },
     // A trace, video or screenshot would record what the dialog shows.
-    trace: "off",
+    // CI keeps a trace and a screenshot of a failed test for the uploaded artifact.
+    trace: process.env.CI ? "retain-on-failure" : "off",
     video: "off",
-    screenshot: "off",
+    screenshot: process.env.CI ? "only-on-failure" : "off",
   },
   webServer: {
     command: "node test/playwright/start-node-red.js",
