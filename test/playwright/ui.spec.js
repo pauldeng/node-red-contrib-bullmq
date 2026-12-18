@@ -134,10 +134,15 @@ async function fillConfig(page, adapter, name, { schema, migrate } = {}) {
   await expect(page.locator("#node-config-dialog-ok")).toHaveCount(0);
 }
 
+// Node-RED detects a double-click itself and opens the editor only when the second press comes
+// at least 1 ms after the first (`clickElapsed > 0`). Playwright's default double-click can send
+// both presses in the same millisecond on a fast runner, which only selects the node.
+const DOUBLE_CLICK = { delay: 10 };
+
 // Opens a node's dialog, then its queue's config dialog (the pencil of an existing config node,
 // the plus of a node that has none), fills it, and closes both.
 async function configure(page, adapter, target, name, options, add = false) {
-  await target.dblclick();
+  await target.dblclick(DOUBLE_CLICK);
   await page
     .locator(add ? "#node-input-btn-queue-add" : "#node-input-btn-queue-edit")
     .click();
@@ -210,7 +215,7 @@ async function wire(page, from, to) {
 
 // Edits the node just dropped (it is the selected one): its name, then `edit(page)`.
 async function editSelected(page, name, edit) {
-  await page.locator("g.red-ui-flow-node-selected").dblclick();
+  await page.locator("g.red-ui-flow-node-selected").dblclick(DOUBLE_CLICK);
   await page.locator("#node-input-name").fill(name);
   await edit?.();
   await page.locator("#node-dialog-ok").click();
@@ -728,7 +733,7 @@ for (const adapter of ADAPTERS) {
       await expect(debugEntry(page, "worker", "first")).toBeVisible();
 
       // A change to the worker node and a second deploy: the worker is closed and recreated.
-      await node(page, "run").dblclick();
+      await node(page, "run").dblclick(DOUBLE_CLICK);
       await page.locator("#node-input-name").fill("worker v2");
       await page.locator("#node-input-concurrency").fill("2");
       await page.locator("#node-dialog-ok").click();
@@ -916,8 +921,11 @@ for (const adapter of ADAPTERS) {
       await clickInject(buttons["upsert second"]);
       await expect(debugEntry(page, "reply", "tick")).toHaveCount(2);
       // The upsert replaced the pending job, so the first delivery after it carries the new
-      // data and no old-data delivery came between.
-      await expect(workerSays(page, changed).first()).toBeVisible();
+      // data and no old-data delivery came between. That delivery can be almost a full interval
+      // away, so wait one interval plus margin for worker pickup.
+      await expect(workerSays(page, changed).first()).toBeVisible({
+        timeout: 10000,
+      });
       await expect(workerSays(page, tag)).toHaveCount(1);
       await snap("result");
       const q = queueOf();
@@ -1073,7 +1081,7 @@ for (const adapter of ADAPTERS) {
       await clickInject(buttons["upsert tick"]);
       await expect(workerSays(page, tag).nth(1)).toBeVisible();
       // A change to the worker node and a second deploy: the worker is closed and recreated.
-      await run.dblclick();
+      await run.dblclick(DOUBLE_CLICK);
       await page.locator("#node-input-name").fill("worker v2");
       await page.locator("#node-dialog-ok").click();
       await deploy(page);
