@@ -381,6 +381,9 @@ async function openNodeDialog(page, type, props = {}) {
     [type, props],
   );
   await expect(page.locator("#node-dialog-ok")).toBeVisible();
+  // The tray finishes opening on its own timers and raises its layer to 13 at the end. A Cancel
+  // before that can leave the dialog open.
+  await expect(page.locator("#red-ui-editor-stack")).toHaveCSS("z-index", "13");
   if (type === "bullmq run") {
     await expect(page.locator(`#${RUN_TABS} a`)).toHaveCount(2);
   }
