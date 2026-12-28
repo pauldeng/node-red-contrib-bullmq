@@ -258,8 +258,9 @@ test("GitHub publish workflow uses npm trusted publishing", () => {
     "npx playwright install",
     "npm run test:ci",
     "npm audit --omit=dev --audit-level=moderate",
-    "npm pack --dry-run",
-    "npm publish --access public",
+    "npm pack --silent",
+    'npm publish "./${{ steps.pack.outputs.tgz }}" --access public',
+    'gh release upload "$TAG" "$TGZ" "$TGZ.sha256"',
   ]) {
     assert.ok(publish.includes(text), `must include ${text}`);
   }
