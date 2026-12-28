@@ -2,6 +2,16 @@
 
 All notable changes to this package are documented here.
 
+## 3.0.2 - 2026-12-28
+
+Dependencies:
+
+- Upgraded BullMQ to 6.9.3 (from 6.7.15), pinned exactly. No change to the nodes, messages or settings. No new PostgreSQL migrations. BullMQ fixes in this range:
+  - A Worker keeps renewing the lock of a job that runs again when an earlier run of the same job finishes (6.8.0).
+  - A Worker never sends a `BZPOPMIN` timeout below 0.002 s. Some Redis servers, such as AWS ElastiCache, block forever on 0.001 s (6.9.2).
+  - With **Telemetry** metrics on, producers record a new `bullmq.jobs.added` counter (6.9.0).
+- Development tools: Node-RED 5.0.12, Playwright 1.66.1, Prettier 3.10.3, markdownlint-cli2 0.25.0, bullmq-otel 2.0.2.
+
 ## 3.0.1 - 2026-12-18
 
 Security (GHSA-9q2r-wgp9-54fp):

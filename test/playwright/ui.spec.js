@@ -97,9 +97,21 @@ async function importFlow(page, nodes) {
   await page
     .locator("#red-ui-clipboard-dialog-import-text")
     .fill(JSON.stringify(nodes));
+  // The editor validates the text on keyup or paste, and fill sends neither. Its check on
+  // opening can run before the fill and leave Import disabled.
+  await page
+    .locator("#red-ui-clipboard-dialog-import-text")
+    .dispatchEvent("keyup");
   await page.locator("#red-ui-clipboard-dialog-ok").click();
   // The imported tab opens in the background.
   await page.locator("#red-ui-workspace-tabs li", { hasText: "test" }).click();
+  // The "Imported" toast covers the top of the canvas. Close it, so a later click on a node
+  // cannot land on it.
+  const imported = page.locator(".red-ui-notification", {
+    hasText: "Imported:",
+  });
+  await imported.click();
+  await expect(imported).toHaveCount(0);
   await snap("imported-flow");
 }
 
@@ -160,6 +172,10 @@ async function deploy(page) {
   await page.locator("#red-ui-header-button-deploy").click();
   await expect(deployed).toBeVisible();
   await snap("deployed");
+  // The toast slides down over the top of the canvas for 300 ms. Close it, so a later click on
+  // a node cannot land on it.
+  await deployed.click();
+  await expect(deployed).toHaveCount(0);
 }
 
 async function openDebugSidebar(page) {

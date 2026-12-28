@@ -41,12 +41,13 @@ If nothing is registered, the OpenTelemetry API does nothing. A telemetry toggle
 BullMQ emits:
 
 - Counters, one for each job state change: `bullmq.jobs.completed`, `bullmq.jobs.failed`, `bullmq.jobs.delayed`, `bullmq.jobs.retried`, `bullmq.jobs.waiting`, `bullmq.jobs.waiting_children`. Attributes: `bullmq.queue.name`, `bullmq.job.name`, `bullmq.job.state`.
-- Histogram `bullmq.job.duration` (milliseconds). BullMQ records it with the counter above when the job has a `processedOn` timestamp. It has the same attributes.
+- Histogram `bullmq.job.duration` (milliseconds). BullMQ records it with the state-change counter when the job has a `processedOn` timestamp. It has the same attributes.
+- Counter `bullmq.jobs.added` (BullMQ 6.9.0 and later), one for each successful add: `add` and `addBulk` in `bullmq cmd`, and each parent and child job in `bullmq flow`. An add that BullMQ deduplicates to an existing job also counts. Attributes: `bullmq.queue.name`, `bullmq.job.name`.
 - Gauge `bullmq.queue.jobs`, the job count for each state. Attributes: `bullmq.queue.name`, `bullmq.queue.jobs.state`. BullMQ records this gauge only when something calls `queue.recordJobCountsMetric()`. This package does not call it on a timer. The gauge stays empty unless a host script calls that method directly.
 
 ## `bullmq events` Is Not Traced
 
-BullMQ 6.7.15 types `QueueEventsOptions` as `Omit<QueueBaseOptions, 'telemetry'>`. `QueueEvents` accepts no telemetry client. Thus `bullmq events` never emits spans or metrics, whatever the toggles of the config node are.
+BullMQ 6.9.3 types `QueueEventsOptions` as `Omit<QueueBaseOptions, 'telemetry'>`. `QueueEvents` accepts no telemetry client. Thus `bullmq events` never emits spans or metrics, whatever the toggles of the config node are.
 
 ## Zero-Dependency Alternative
 
