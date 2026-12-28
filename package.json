@@ -1,6 +1,6 @@
 {
   "name": "@pauldeng/node-red-contrib-bullmq",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "BullMQ job queue nodes for Node-RED, backed by Redis or PostgreSQL",
   "main": "bull-queue.js",
   "files": [
@@ -28,7 +28,7 @@
     "validate": "npx --yes node-red-dev validate"
   },
   "dependencies": {
-    "bullmq": "6.7.15",
+    "bullmq": "6.9.3",
     "ioredis": "6.2.0",
     "pg": "8.23.1"
   },
@@ -77,11 +77,11 @@
   },
   "devDependencies": {
     "@opentelemetry/api": "1.10.0",
-    "@playwright/test": "1.66.0",
-    "bullmq-otel": "2.0.1",
+    "@playwright/test": "1.66.1",
+    "bullmq-otel": "2.0.2",
     "c8": "12.0.0",
-    "markdownlint-cli2": "0.24.2",
-    "node-red": "5.0.10",
-    "prettier": "3.10.2"
+    "markdownlint-cli2": "0.25.0",
+    "node-red": "5.0.12",
+    "prettier": "3.10.3"
   }
 }

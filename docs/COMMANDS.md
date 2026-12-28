@@ -160,7 +160,7 @@ Rules for deduplication:
 
 - On Redis, BullMQ checks an existing `jobId` before it checks `deduplication.id`. A fixed `jobId` on every add gives a `duplicated` event and keeps the original run time, even with `reschedule: true`. Do not set a fixed `jobId` when you use deduplication.
 - `extend`, `replace` and `keepLastIfActive` change when the id expires and whether BullMQ emits `deduplicated`. The result depends on the job state (delayed, waiting, active or paused) and on the backend. Do not use the `deduplicated` event or the `ttl` as proof that BullMQ kept or dropped a job. A follow-up job that `keepLastIfActive` saves becomes a job only after the active job ends. Until then, no command shows it. For the details, see the [BullMQ deduplication guide](https://docs.bullmq.io/guide/jobs/deduplication).
-- On PostgreSQL, `reschedule` needs BullMQ migration 0006. With **Migrations** off, apply the BullMQ 6.7.15 migrations before you use `reschedule`. BullMQ accepts an older schema without an error. On an older schema, the second add returns the first job id, but the run time does not move.
+- On PostgreSQL, `reschedule` needs BullMQ migration 0006. With **Migrations** off, apply the BullMQ 6.9.3 migrations before you use `reschedule`. BullMQ accepts an older schema without an error. On an older schema, the second add returns the first job id, but the run time does not move.
 
 Debounce example. Each new add with the same id moves the delayed job to a new run time:
 
