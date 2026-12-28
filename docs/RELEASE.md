@@ -114,6 +114,7 @@ For every release after the first:
 2. Create a **GitHub Release** for the new tag. When you publish the release, it triggers `.github/workflows/publish.yml`.
 3. When GitHub asks, approve the `release` environment deployment.
 4. The workflow publishes to npm over OIDC with provenance. It does not need a token.
+5. The workflow attaches the published `.tgz` and its `.sha256` to the GitHub Release. They are the same bytes that it sent to npm.
 
 Confirm that `npm view @pauldeng/node-red-contrib-bullmq` shows the new version.
 Confirm that the npm page shows the green provenance badge.

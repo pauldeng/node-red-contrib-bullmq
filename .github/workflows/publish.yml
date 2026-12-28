@@ -15,10 +15,16 @@ jobs:
     # Configure a "release" environment with a required reviewer in repo
     # settings to gate publishing behind a manual approval.
     environment: release
+    permissions:
+      contents: write # upload the tarball to the GitHub Release
+      id-token: write
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          # The job can write releases. Keep that token out of npm scripts and tests.
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -43,10 +49,22 @@ jobs:
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=moderate
 
-      - name: Verify package contents
-        run: npm pack --dry-run
+      - name: Pack
+        id: pack
+        run: |
+          tgz=$(npm pack --silent)
+          sha256sum "$tgz" > "$tgz.sha256"
+          echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
 
       - name: Publish to npm
+        # Publishes the packed file, so the release asset is the same bytes.
         # With trusted publishing configured on npmjs.com, no token is needed
         # and provenance is attached automatically.
-        run: npm publish --access public
+        run: npm publish "./${{ steps.pack.outputs.tgz }}" --access public
+
+      - name: Attach the tarball to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: gh release upload "$TAG" "$TGZ" "$TGZ.sha256"
